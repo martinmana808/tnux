@@ -43,17 +43,22 @@ enum PaneActionHistory {
         }
     }
 
-    /// Index of the pane to focus next. Back from a pane in the list goes to
-    /// the next older one; back from a pane that is not in the list (or
-    /// from nowhere) goes to the most recent action. Forward goes to the
-    /// next newer one and stops at the top.
+    /// Index of the pane to focus next. `walkPanelId` is the pane the last
+    /// Back/Forward step landed on. While focus is still there, Back goes to
+    /// the next older action and Forward to the next newer one. Any other
+    /// focus (a click, the sidebar, a new pane) restarts the walk: Back goes
+    /// to the most recent action (the one after it when you are standing on
+    /// it), and Forward has nowhere to go.
     static func targetIndex(
         entries: [PaneActionHistoryEntry],
         focusedPanelId: UUID?,
+        walkPanelId: UUID?,
         direction: Direction
     ) -> Int? {
         guard !entries.isEmpty else { return nil }
-        let current = focusedPanelId.flatMap { id in entries.firstIndex { $0.id == id } }
+        let focusedIndex = focusedPanelId.flatMap { id in entries.firstIndex { $0.id == id } }
+        let isWalking = focusedPanelId != nil && focusedPanelId == walkPanelId
+        let current = isWalking || focusedIndex == 0 ? focusedIndex : nil
         switch direction {
         case .back:
             guard let current else { return 0 }
@@ -102,31 +107,31 @@ extension TabManager {
     }
 
     var canNavigateActionHistoryBack: Bool {
-        PaneActionHistory.targetIndex(
-            entries: paneActionHistoryEntries,
-            focusedPanelId: selectedWorkspace?.focusedPanelId,
-            direction: .back
-        ) != nil
+        actionHistoryTargetIndex(entries: paneActionHistoryEntries, direction: .back) != nil
     }
 
     var canNavigateActionHistoryForward: Bool {
+        actionHistoryTargetIndex(entries: paneActionHistoryEntries, direction: .forward) != nil
+    }
+
+    private func actionHistoryTargetIndex(entries: [PaneActionHistoryEntry], direction: PaneActionHistory.Direction) -> Int? {
         PaneActionHistory.targetIndex(
-            entries: paneActionHistoryEntries,
+            entries: entries,
             focusedPanelId: selectedWorkspace?.focusedPanelId,
-            direction: .forward
-        ) != nil
+            walkPanelId: paneActionHistoryWalkPanelId,
+            direction: direction
+        )
     }
 
     /// Shared path for Cmd+[ / Cmd+], the History menu and the palette.
     @discardableResult
     func navigateActionHistory(_ direction: PaneActionHistory.Direction) -> Bool {
         let entries = paneActionHistoryEntries
-        guard let index = PaneActionHistory.targetIndex(
-            entries: entries,
-            focusedPanelId: selectedWorkspace?.focusedPanelId,
-            direction: direction
-        ) else { return false }
-        return focusPane(panelId: entries[index].id, workspaceId: entries[index].workspaceId)
+        guard let index = actionHistoryTargetIndex(entries: entries, direction: direction) else { return false }
+        let target = entries[index]
+        guard focusPane(panelId: target.id, workspaceId: target.workspaceId) else { return false }
+        paneActionHistoryWalkPanelId = target.id
+        return true
     }
 
     /// Brings a pane of this window to the front: selects its workspace and

@@ -403,6 +403,9 @@ class TabManager: ObservableObject {
     // FocusHistoryHosting and republishes its revision bumps through
     // `focusHistoryRevision` above.
     let focusHistoryNavigation: any FocusHistoryNavigating = FocusHistoryModel()
+    // The pane the last action-history Back/Forward step landed on. The walk
+    // continues only while focus stays there (see PaneActionHistory).
+    var paneActionHistoryWalkPanelId: UUID?
     // Stateless split-geometry application (equalize/resize divider moves);
     // the pure planning lives in CmuxPanes' ExternalTreeNode extensions.
     let paneLayout = PaneLayoutService()
