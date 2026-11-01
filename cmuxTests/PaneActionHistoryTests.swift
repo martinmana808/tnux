@@ -15,19 +15,75 @@ struct PaneActionHistoryTests {
         PaneActionHistoryEntry(id: id, workspaceId: UUID(), workspaceTitle: "ws", title: "t", lastActionAt: now.addingTimeInterval(-secondsAgo))
     }
 
-    @Test("back walks to older actions, forward to newer, from outside the list to the newest")
-    func targetIndex() {
-        let a = UUID(), b = UUID(), c = UUID(), stranger = UUID()
+    @Test("while walking, back goes to older actions and forward to newer")
+    func targetIndexWhileWalking() {
+        let a = UUID(), b = UUID(), c = UUID()
         let entries = [entry(a, 10), entry(b, 100), entry(c, 1000)]
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: a, direction: .back) == 1)
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: b, direction: .back) == 2)
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: c, direction: .back) == nil, "nothing older")
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: stranger, direction: .back) == 0, "a pane you never acted in jumps to the last action")
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: nil, direction: .back) == 0)
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: c, direction: .forward) == 1)
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: a, direction: .forward) == nil, "already at the newest")
-        #expect(PaneActionHistory.targetIndex(entries: entries, focusedPanelId: stranger, direction: .forward) == nil)
-        #expect(PaneActionHistory.targetIndex(entries: [], focusedPanelId: a, direction: .back) == nil)
+        func index(_ focused: UUID, _ direction: PaneActionHistory.Direction) -> Int? {
+            PaneActionHistory.targetIndex(entries: entries, focusedPanelId: focused, walkPanelId: focused, direction: direction)
+        }
+        #expect(index(a, .back) == 1)
+        #expect(index(b, .back) == 2)
+        #expect(index(c, .back) == nil, "nothing older")
+        #expect(index(c, .forward) == 1)
+        #expect(index(b, .forward) == 0)
+        #expect(index(a, .forward) == nil, "already at the newest")
+        #expect(PaneActionHistory.targetIndex(entries: [], focusedPanelId: a, walkPanelId: a, direction: .back) == nil)
+    }
+
+    @Test("a pane reached by clicking restarts the walk at the newest action")
+    func targetIndexAfterClick() {
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID(), stranger = UUID()
+        let entries = [entry(a, 10), entry(b, 100), entry(c, 1000), entry(d, 10000)]
+        func index(_ focused: UUID?, walk: UUID?, _ direction: PaneActionHistory.Direction) -> Int? {
+            PaneActionHistory.targetIndex(entries: entries, focusedPanelId: focused, walkPanelId: walk, direction: direction)
+        }
+        // Clicked into c (written to long ago): back goes to the last pane
+        // written to, not to the pane older than c.
+        #expect(index(c, walk: nil, .back) == 0)
+        #expect(index(c, walk: b, .back) == 0, "the walk was on b; clicking c restarts it")
+        #expect(index(stranger, walk: nil, .back) == 0, "a pane never written to jumps to the last action")
+        #expect(index(nil, walk: nil, .back) == 0)
+        // Standing on the newest pane: back skips it.
+        #expect(index(a, walk: nil, .back) == 1)
+        // Forward only moves inside a walk.
+        #expect(index(c, walk: nil, .forward) == nil)
+        #expect(index(stranger, walk: nil, .forward) == nil)
+    }
+
+    @MainActor
+    @Test("Cmd+[ from a clicked pane goes to the last pane written to, then keeps walking older")
+    func navigateFromClickedPane() throws {
+        let manager = TabManager()
+        let workspace = try #require(manager.selectedWorkspace)
+        let first = try #require(workspace.orderedPanelIds.first)
+        let paneId = try #require(workspace.bonsplitController.focusedPaneId)
+        func split() throws -> UUID {
+            try #require(workspace.splitPaneWithNewTerminal(
+                targetPane: paneId, orientation: .horizontal, insertFirst: false, workingDirectory: nil, initialInput: nil
+            )).id
+        }
+        let second = try split(), third = try split(), fourth = try split()
+        let now = Date()
+        workspace.panelLastFocusedAt[first] = now
+        workspace.panelLastFocusedAt[second] = now.addingTimeInterval(-60)
+        workspace.panelLastFocusedAt[third] = now.addingTimeInterval(-3600)
+        workspace.panelLastFocusedAt[fourth] = now.addingTimeInterval(-86400)
+
+        workspace.focusPanel(third)
+        #expect(manager.navigateBack())
+        #expect(workspace.focusedPanelId == first, "back from a clicked pane lands on the newest action")
+        #expect(manager.navigateBack())
+        #expect(workspace.focusedPanelId == second)
+        #expect(manager.navigateBack())
+        #expect(workspace.focusedPanelId == third)
+        #expect(manager.navigateForward())
+        #expect(workspace.focusedPanelId == second)
+
+        workspace.focusPanel(fourth)
+        #expect(!manager.canNavigateForward, "a click ends the walk")
+        #expect(manager.navigateBack())
+        #expect(workspace.focusedPanelId == first)
     }
 
     @MainActor
