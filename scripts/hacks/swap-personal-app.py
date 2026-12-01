@@ -27,7 +27,12 @@ from datetime import datetime
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.martinmana.cmuxterm"
-APP = "/Applications/Tnux.app"
+# Installed as "TNUX v2" since 2026-11-15 (sidebar workspace cards). Same
+# bundle id, so settings and the saved session carry over unchanged.
+APP = "/Applications/TNUX v2.app"
+DISPLAY_NAME = "TNUX v2"
+# The install this one replaces, when APP is not there yet.
+PRIOR_APPS = ["/Applications/Tnux.app"]
 # Earlier installs lived here (product was "cmux Personal"); treated as the
 # running app when Tnux.app is not installed yet.
 LEGACY_APP = "/Applications/cmux Personal.app.bak"
@@ -43,6 +48,7 @@ SNAPSHOT = os.path.join(HOME, "Library/Application Support/cmux", f"session-{BUN
 HOOK_STORE = os.path.join(HOME, ".cmuxterm/claude-hook-sessions.json")
 LOG = os.path.join(HOME, "Library/Logs/cmux-swap.log")
 STATE_DIR = os.path.join(HOME, "Library/Logs/cmux-swap")
+FINISH_TOKEN = os.path.join(STATE_DIR, "finish.token")
 
 IDLE_CHECKS_REQUIRED = 4      # consecutive idle samples
 IDLE_CHECK_INTERVAL = 30      # seconds between samples
@@ -98,6 +104,9 @@ def installed_app():
     """The bundle currently installed: Tnux.app, or the legacy name."""
     if os.path.isdir(APP):
         return APP, BINARY_REL
+    for prior in PRIOR_APPS:
+        if os.path.isdir(prior):
+            return prior, BINARY_REL
     if os.path.isdir(LEGACY_APP):
         return LEGACY_APP, LEGACY_BINARY_REL
     return APP, BINARY_REL
@@ -144,9 +153,45 @@ def claude_processes():
         m = re.search(r"--(?:resume|session-id) ([0-9a-f-]{36})", command)
         procs.append({
             "pid": int(pid), "tty": tty, "cputime": cputime_seconds(cputime),
-            "session": m.group(1) if m else None, "command": command[:120],
+            "session": live_session(int(pid), m.group(1) if m else None),
+            # A background job runs a session parked by a pane's process; it
+            # never owns a pane itself, but its CPU still counts as busy.
+            "background": " bg-spare " in f" {command} ",
+            "command": command[:120],
         })
     return procs
+
+
+def claude_session_files():
+    out = {}
+    folder = os.path.join(HOME, ".claude/sessions")
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        if not name.endswith(".json"):
+            continue
+        try:
+            data = json.load(open(os.path.join(folder, name)))
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(data, dict) and data.get("pid"):
+            out[int(data["pid"])] = data
+    return out
+
+
+def live_session(pid, launch_session):
+    """The session a Claude process is on now. The --resume/--session-id
+    argument goes stale once the session continues into a new id (compaction,
+    /clear) or is parked into a background job; ~/.claude/sessions/<pid>.json
+    holds the live id, and a parked job's own file holds the job's session."""
+    files = claude_session_files()
+    data = files.get(pid)
+    if not data:
+        return launch_session
+    parked = data.get("parkedJobId")
+    if parked:
+        for other in files.values():
+            if other.get("jobId") == parked and other.get("sessionId") and pid_alive(other["pid"]):
+                return other["sessionId"]
+    return data.get("sessionId") or launch_session
 
 
 def cputime_seconds(value):
@@ -177,12 +222,30 @@ def process_cwd(pid):
 
 # ---------------------------------------------------------------- idle
 
+def ancestor_pids(pid):
+    """`pid` and its parent chain up to launchd."""
+    chain = set()
+    while pid > 1 and pid not in chain:
+        chain.add(pid)
+        out = run(["ps", "-o", "ppid=", "-p", str(pid)]).stdout.strip()
+        pid = int(out) if out.isdigit() else 0
+    return chain
+
+
+# The Claude session that started this job waits on it (a background task
+# keeps its turn "running"), so counting it as busy would wait forever.
+# Computed at start; setsid() in daemonize() keeps the parent chain.
+OPERATOR_PIDS = ancestor_pids(os.getpid())
+
+
 def busy_reasons():
     reasons = []
-    before = {p["pid"]: p["cputime"] for p in claude_processes()}
+    before = {p["pid"]: p["cputime"] for p in claude_processes() if p["pid"] not in OPERATOR_PIDS}
     time.sleep(CPU_SAMPLE_SECONDS)
     active_pids = set()
     for proc in claude_processes():
+        if proc["pid"] in OPERATOR_PIDS:
+            continue
         delta = proc["cputime"] - before.get(proc["pid"], proc["cputime"])
         if delta > CPU_BUSY_THRESHOLD:
             active_pids.add(proc["pid"])
@@ -192,7 +255,7 @@ def busy_reasons():
         now = time.time()
         for sid, rec in store.get("sessions", {}).items():
             pid = rec.get("pid")
-            if rec.get("agentLifecycle") != "running" or not pid or not pid_alive(pid):
+            if rec.get("agentLifecycle") != "running" or not pid or not pid_alive(pid) or pid in OPERATOR_PIDS:
                 continue
             # A SessionStart at relaunch leaves "running" behind with no later
             # hook; only trust it while it is fresh or the process is busy.
@@ -241,7 +304,7 @@ def build_truth(cli):
         if m:
             script_tty[m.group(1)] = line.split()[1]
 
-    procs = claude_processes()
+    procs = [p for p in claude_processes() if not p["background"]]
     for proc in procs:
         env = process_env(proc["pid"])
         proc["surface"] = env.get("CMUX_SURFACE_ID")
@@ -426,7 +489,21 @@ def quit_app():
     return False
 
 
+def rebrand(path):
+    """Show the bundle as DISPLAY_NAME (menu bar, Dock, Finder), then re-sign
+    it ad hoc, since editing Info.plist breaks the build's signature."""
+    plist = os.path.join(path, "Contents/Info.plist")
+    for key in ("CFBundleName", "CFBundleDisplayName"):
+        result = run(["/usr/libexec/PlistBuddy", "-c", f"Set :{key} {DISPLAY_NAME}", plist])
+        if result.returncode != 0:
+            run(["/usr/libexec/PlistBuddy", "-c", f"Add :{key} string {DISPLAY_NAME}", plist])
+    result = run(["codesign", "--force", "--deep", "--sign", "-", path])
+    if result.returncode != 0:
+        raise RuntimeError(f"codesign failed: {result.stderr}")
+
+
 def swap_bundles():
+    """Returns the path the old bundle was installed at, for rollback."""
     current, _ = installed_app()
     if os.path.exists(PREVIOUS):
         shutil.rmtree(PREVIOUS)
@@ -434,8 +511,10 @@ def swap_bundles():
     result = run(["ditto", NEW_APP, APP])
     if result.returncode != 0:
         raise RuntimeError(f"ditto failed: {result.stderr}")
+    rebrand(APP)
     run(["xattr", "-dr", "com.apple.quarantine", APP])
-    log(f"installed {NEW_APP} at {APP}; old bundle kept at {PREVIOUS}")
+    log(f"installed {NEW_APP} at {APP} as {DISPLAY_NAME}; old bundle ({current}) kept at {PREVIOUS}")
+    return current
 
 
 def launch(path):
@@ -467,7 +546,7 @@ def preflight():
     problems = []
     if not os.path.isdir(NEW_APP):
         problems.append(f"new build missing: {NEW_APP}")
-    if not os.path.isdir(APP) and not os.path.isdir(LEGACY_APP):
+    if not os.path.isdir(installed_app()[0]):
         problems.append(f"installed app missing: {APP}")
     if not app_pids():
         problems.append("installed app is not running")
@@ -542,13 +621,34 @@ def hand_off_to_launchd():
     label = f"tnux-swap-finish-{datetime.now():%Y%m%d-%H%M%S}"
     cmd = ["launchctl", "submit", "-l", label, "-o", LOG, "-e", LOG, "--",
            sys.executable, os.path.abspath(__file__), "--finish"]
+    # launchd restarts a submitted job every time it exits (2026-11-15: the
+    # finish phase ran 87 times, reinstalling and relaunching the app every
+    # 10 s). The token makes the finish phase one-shot: it is consumed on the
+    # first run, and any run without it only removes the job.
+    with open(FINISH_TOKEN, "w") as fh:
+        fh.write(label)
     result = run(cmd, timeout=30)
     if result.returncode != 0:
         log(f"ABORT: launchctl submit failed ({result.stderr.strip()}); nothing changed on disk")
+        os.remove(FINISH_TOKEN)
         set_quit_confirmation(False)
         return 7
     log(f"handed the install to launchd job {label}")
     return 0
+
+
+def consume_finish_token():
+    try:
+        os.remove(FINISH_TOKEN)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def remove_own_launchd_job():
+    label = os.environ.get("XPC_SERVICE_NAME", "")
+    if label.startswith("tnux-swap-finish-"):
+        run(["launchctl", "remove", label])
 
 
 def finish(truth=None):
@@ -577,13 +677,16 @@ def finish(truth=None):
     os.replace(tmp, SNAPSHOT)
     log(f"snapshot repaired: {len(changes)} pane(s) corrected")
 
+    old_path = installed_app()[0]
     try:
         swap_bundles()
     except Exception:
         log("SWAP FAILED, restoring old bundle\n" + traceback.format_exc())
-        if not os.path.isdir(APP) and os.path.isdir(PREVIOUS):
-            os.rename(PREVIOUS, APP)
-        launch(APP)
+        if old_path != APP:
+            shutil.rmtree(APP, ignore_errors=True)
+        if not os.path.isdir(old_path) and os.path.isdir(PREVIOUS):
+            os.rename(PREVIOUS, old_path)
+        launch(old_path)
         notify("cmux swap failed", "Old app restored and relaunched. See ~/Library/Logs/cmux-swap.log")
         return 4
 
@@ -593,8 +696,8 @@ def finish(truth=None):
         return 0
     log("new app did not start; restoring old bundle")
     shutil.rmtree(APP, ignore_errors=True)
-    os.rename(PREVIOUS, APP)
-    launch(APP)
+    os.rename(PREVIOUS, old_path)
+    launch(old_path)
     notify("cmux swap rolled back", "New build failed to launch; old app restored.")
     return 5
 
@@ -626,8 +729,22 @@ if __name__ == "__main__":
         DAEMONIZED = True
     try:
         if "--finish" in sys.argv:
+            if not consume_finish_token():
+                log("finish phase re-run by launchd without a token; removing the job, nothing done")
+                remove_own_launchd_job()
+                sys.exit(0)
             log(f"finish phase started under launchd pid={os.getpid()}")
-            code = finish()
+            try:
+                code = finish()
+            except Exception:
+                log("swap job crashed\n" + traceback.format_exc())
+                set_quit_confirmation(False)
+                if not app_pids() and os.path.isdir(installed_app()[0]):
+                    launch(installed_app()[0])
+                code = 9
+            log(f"swap job finished code={code}")
+            remove_own_launchd_job()  # terminates this process
+            sys.exit(code)
         else:
             log(f"swap job started pid={os.getpid()}")
             code = execute()
@@ -635,7 +752,7 @@ if __name__ == "__main__":
     except Exception:
         log("swap job crashed\n" + traceback.format_exc())
         set_quit_confirmation(False)
-        if not app_pids() and os.path.isdir(APP):
-            launch(APP)
+        if not app_pids() and os.path.isdir(installed_app()[0]):
+            launch(installed_app()[0])
         code = 9
     sys.exit(code)
