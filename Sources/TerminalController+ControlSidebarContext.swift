@@ -33,6 +33,17 @@ extension TerminalController: ControlSidebarContext {
             if let panelId = panelID, !tab.panels.keys.contains(panelId) {
                 return
             }
+            // Tnux: keep what each pane reported, even when the shared
+            // workspace entry below is unchanged (another pane said the same).
+            if let panelId = panelID {
+                tab.setPanelStatusEntry(
+                    SidebarStatusEntry(
+                        key: key, value: value, icon: icon, color: color, url: url,
+                        priority: priority, format: appFormat, timestamp: Date()
+                    ),
+                    panelId: panelId
+                )
+            }
             guard Self.shouldReplaceStatusEntry(
                 current: tab.statusEntries[key],
                 key: key,
@@ -68,6 +79,7 @@ extension TerminalController: ControlSidebarContext {
     func controlSidebarScheduleStatusClear(target: ControlSidebarTabTarget, key: String) {
         controlSidebarScheduleMutation(target: target) { _, tab in
             _ = tab.statusEntries.removeValue(forKey: key)
+            tab.clearPanelStatusEntry(key: key, panelId: nil)
             tab.clearAgentPID(key: key)
         }
     }

@@ -1283,6 +1283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if !isRunningUnderXCTest {
             startPaneLastActionRefresh()
         }
+        TnuxColorsApplier.shared.start()
         AppearanceSettingsUserDefaultsObserver.shared.startObserving()
         BrowserSystemProxyWatcher.shared.startObserving()
         if isRunningUnderXCTest {
@@ -13752,8 +13753,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         for action in KeyboardShortcutSettings.Action.canvasActions {
             if matchConfiguredShortcut(event: event, action: action),
                let canvasAction = action.canvasAction {
-                if let workspace = preferredMainWindowContextForShortcutRouting(event: event)?.tabManager.selectedWorkspace
-                    ?? tabManager?.selectedWorkspace {
+                let routedManager = preferredMainWindowContextForShortcutRouting(event: event)?.tabManager ?? tabManager
+                if routedManager?.refusesLayoutCommandWhileShowingActivePanes() == true { return true }
+                if let workspace = routedManager?.selectedWorkspace ?? tabManager?.selectedWorkspace {
                     CanvasActionExecutor(workspace: workspace).perform(canvasAction)
                 }
                 return true
@@ -14636,6 +14638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let targetWindow = preferredWindow ?? shortcutRoutingActiveWindow
         let terminalContext = focusedTerminalShortcutContext(preferredWindow: targetWindow)
         _ = synchronizeActiveMainWindowContext(preferredWindow: targetWindow)
+        if (terminalContext?.tabManager ?? tabManager)?.refusesLayoutCommandWhileShowingActivePanes() == true { return true }
 
         let directionLabel: String
         switch direction {

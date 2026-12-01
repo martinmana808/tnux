@@ -515,6 +515,9 @@ public struct SettingsWindowRoot: View {
         )
         .id(anchorID(for: .workspaceColors))
 
+        TnuxColorsSection(hostActions: hostActions)
+            .id(anchorID(for: .tnuxColors))
+
         SettingsJSONSection(jsonStore: jsonStore, hostActions: hostActions)
             .id(anchorID(for: .settingsJSON))
 

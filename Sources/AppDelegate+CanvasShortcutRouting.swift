@@ -1,3 +1,4 @@
+import AppKit
 import CmuxCanvas
 import CmuxPanes
 import CmuxSettings
@@ -5,6 +6,7 @@ import CmuxSettings
 extension AppDelegate {
     @discardableResult
     func performBrowserSplitShortcut(direction: SplitDirection) -> Bool {
+        if tabManager?.refusesLayoutCommandWhileShowingActivePanes() == true { return true }
         guard BrowserAvailabilitySettings.isEnabled() else {
 #if DEBUG
             cmuxDebugLog("split.browser.shortcut blocked reason=browser_disabled")
@@ -63,6 +65,11 @@ extension AppDelegate {
     }
 
     func performToggleSplitZoomShortcut(tabManager routedManager: TabManager?) {
+        // ACTIVE zooms the tile you are in, whatever the home layout.
+        if routedManager?.isShowingActivePanes == true {
+            if routedManager?.toggleFocusedSplitZoom() != true { NSSound.beep() }
+            return
+        }
         if let workspace = routedManager?.selectedWorkspace, workspace.layoutMode == .canvas {
             _ = CanvasActionExecutor(workspace: workspace).perform(.toggleOverview)
         } else {

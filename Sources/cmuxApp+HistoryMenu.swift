@@ -154,6 +154,8 @@ struct PaneMenuEntry: Identifiable, Equatable {
     enum Status: Equatable {
         case needsInput
         case running
+        /// The turn ended and left a background task or wakeup running.
+        case background
         case idle
         case none
 
@@ -161,6 +163,7 @@ struct PaneMenuEntry: Identifiable, Equatable {
             switch self {
             case .needsInput: return "🔔"
             case .running: return "⚡"
+            case .background: return "⏳"
             case .idle: return "💤"
             case .none: return "·"
             }
@@ -173,9 +176,16 @@ struct PaneMenuEntry: Identifiable, Equatable {
     let title: String
     let status: Status
     let statusText: String?
+    /// Finished while you were elsewhere and not looked at since (Tnux).
+    var isUnread: Bool = false
+
+    /// Shown in the Unread section: done, not running and not waiting.
+    var showsAsUnread: Bool {
+        isUnread && status != .needsInput && status != .running
+    }
 
     var menuTitle: String {
-        var line = "\(status.glyph) \(title)"
+        var line = "\(showsAsUnread ? "🔵" : status.glyph) \(title)"
         if let statusText, !statusText.isEmpty { line += "  — \(statusText)" }
         return line
     }
@@ -205,16 +215,15 @@ extension cmuxApp {
             for workspace in context.tabManager.tabs {
                 for panelId in workspace.orderedPanelIds {
                     guard let panel = workspace.panels[panelId] else { continue }
-                    let runtime = workspace.agentRuntimeState(forPanelId: panelId)
-                    let values = runtime.map { $0.statusEntries.values.map(\.value) } ?? []
-                    let hasAgent = runtime.map { !$0.agentPIDs.isEmpty || !$0.agentPIDKeys.isEmpty } ?? false
+                    let paneStatus = workspace.paneAgentStatus(forPanelId: panelId)
                     entries.append(PaneMenuEntry(
                         id: panelId,
                         workspaceId: workspace.id,
                         workspaceTitle: workspace.title,
                         title: workspace.paneListTitle(panelId: panelId, fallback: panel.displayTitle),
-                        status: PaneMenuEntry.status(from: values, hasAgent: hasAgent),
-                        statusText: values.first
+                        status: paneStatus.status,
+                        statusText: paneStatus.text,
+                        isUnread: PaneUnreadTracker.shared.isUnread(panelId)
                     ))
                 }
             }
@@ -235,6 +244,10 @@ extension cmuxApp {
             let entries = paneMenuEntries()
             let preferences = sidebarPanesPreferences
             let workspaceIds = activeTabManager.tabs.map(\.id)
+            Button(activeTabManager.isShowingActivePanes ? ActivePanesStrings.close : ActivePanesStrings.open) {
+                activeTabManager.activePanes.toggle()
+            }
+            Divider()
             Button(preferences.allExpanded(workspaceIds) ? SidebarPanesStrings.collapseAll : SidebarPanesStrings.expandAll) {
                 preferences.toggleAll(workspaceIds)
             }
@@ -261,6 +274,25 @@ extension cmuxApp {
             if !running.isEmpty {
                 Button(String(localized: "menu.panes.running", defaultValue: "Running")) {}.disabled(true)
                 ForEach(running) { entry in
+                    Button("    " + entry.menuTitle) { focusPaneMenuEntry(entry) }
+                }
+                Divider()
+            }
+            let unread = entries.filter(\.showsAsUnread)
+            if !unread.isEmpty {
+                Button(SidebarPanesStrings.unread) {}.disabled(true)
+                ForEach(unread) { entry in
+                    Button("    " + entry.menuTitle) { focusPaneMenuEntry(entry) }
+                }
+                Button("    " + SidebarPanesStrings.markAllRead) {
+                    PaneUnreadTracker.shared.markAllRead()
+                }
+                Divider()
+            }
+            let background = entries.filter { $0.status == .background && !$0.showsAsUnread }
+            if !background.isEmpty {
+                Button(SidebarPanesStrings.background) {}.disabled(true)
+                ForEach(background) { entry in
                     Button("    " + entry.menuTitle) { focusPaneMenuEntry(entry) }
                 }
                 Divider()

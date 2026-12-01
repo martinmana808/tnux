@@ -10,6 +10,10 @@ extension Workspace {
         let statusEntries: [String: SidebarStatusEntry]
         let agentPIDs: [String: pid_t]
         let agentPIDKeys: Set<String>
+        /// Tnux: the pane's own reported status and lifecycle, so a moved pane
+        /// keeps its own state instead of the source workspace's shared entry.
+        var panelStatusEntries: [String: SidebarStatusEntry] = [:]
+        var lifecycles: [String: AgentHibernationLifecycleState] = [:]
     }
 
     struct DetachedSurfaceTransfer {

@@ -1,4 +1,5 @@
 import AppKit
+import CmuxWorkspaces
 import Foundation
 
 /// One pane in the action-ordered history: where the user last sent a
@@ -20,6 +21,15 @@ enum PaneActionHistory {
     enum Direction {
         case back
         case forward
+    }
+
+    /// A key press that sends a message or runs a command: Return or keypad
+    /// Enter with no Shift, Option, Control or Command. Shift+Return and
+    /// Option+Return add a new line in Claude Code, so they are typing, not
+    /// an action. Called on every keystroke: two compares, no allocation.
+    static func keySendsMessage(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> Bool {
+        guard keyCode == 36 || keyCode == 76 else { return false }
+        return modifierFlags.isDisjoint(with: [.shift, .option, .control, .command])
     }
 
     @MainActor
@@ -72,20 +82,21 @@ enum PaneActionHistory {
 
 extension Workspace {
     /// Menu/list title for a pane: the project folder, then the pane title.
+    /// A terminal's default title says nothing next to the folder, so it is
+    /// left out; without a folder it is all there is to show.
     func paneListTitle(panelId: UUID, fallback: String) -> String {
         let title = displayTitleForMenus(panelId: panelId, fallback: fallback)
-        if let folder = projectSegment(forPanelId: panelId), !title.hasPrefix(folder) {
-            return "\(folder) — \(title)"
-        }
-        return title
+        guard let folder = projectSegment(forPanelId: panelId) else { return title }
+        if title == TerminalPanel.defaultTitle { return folder }
+        return title.hasPrefix(folder) ? title : "\(folder) — \(title)"
     }
 
     /// Focuses a panel and, when the workspace is zoomed on another pane,
     /// moves the zoom to the target so the focused pane is the visible one.
-    func focusPanelFollowingZoom(_ panelId: UUID) {
+    func focusPanelFollowingZoom(_ panelId: UUID, trigger: FocusPanelTrigger = .standard) {
         guard panels[panelId] != nil else { return }
         guard layoutMode != .canvas, let targetPaneId = paneId(forPanelId: panelId) else {
-            focusPanel(panelId)
+            focusPanel(panelId, trigger: trigger)
             return
         }
         let wasZoomed = bonsplitController.isSplitZoomed
@@ -93,7 +104,7 @@ extension Workspace {
         if zoomMoves {
             _ = bonsplitController.clearPaneZoom()
         }
-        focusPanel(panelId)
+        focusPanel(panelId, trigger: trigger)
         if zoomMoves {
             _ = bonsplitController.togglePaneZoom(inPane: targetPaneId)
         }
@@ -139,7 +150,11 @@ extension TabManager {
     @discardableResult
     func focusPane(panelId: UUID, workspaceId: UUID) -> Bool {
         guard let workspace = tabs.first(where: { $0.id == workspaceId }), workspace.panels[panelId] != nil else { return false }
+        activePanes.leaveForNavigation()
         if selectedTabId != workspace.id {
+            // Switching workspace restores its last focused pane a moment
+            // later; make that the pane you asked for.
+            rememberFocusedSurface(tabId: workspace.id, surfaceId: panelId)
             selectTab(workspace)
         }
         workspace.focusPanelFollowingZoom(panelId)

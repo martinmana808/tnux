@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AC71FE5A0000000000000001 /* ActivePanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC71FE5A0000000000000002 /* ActivePanes.swift */; };
+		AC71FE5A0000000000000005 /* ActivePanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC71FE5A0000000000000006 /* ActivePanesTests.swift */; };
+		AC71FE5A0000000000000003 /* ActivePanesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC71FE5A0000000000000004 /* ActivePanesView.swift */; };
 		A9E020000000000000000006 /* agent-session-react in Resources */ = {isa = PBXBuildFile; fileRef = A9E010000000000000000006 /* agent-session-react */; };
 		A9E020000000000000000007 /* agent-session-solid in Resources */ = {isa = PBXBuildFile; fileRef = A9E010000000000000000007 /* agent-session-solid */; };
 		ACA7C4A70000000000000003 /* AgentChatHookSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA7C4A70000000000000004 /* AgentChatHookSessionStore.swift */; };
@@ -1183,6 +1186,7 @@
 		B35751000000000000000002 /* TmuxResumeParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B35751000000000000000001 /* TmuxResumeParser.swift */; };
 		E30760050000000000000002 /* TmuxWorkspacePaneOverlayRenderState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E30760050000000000000001 /* TmuxWorkspacePaneOverlayRenderState.swift */; };
 		E30760000000000000000002 /* TmuxWorkspacePaneOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E30760000000000000000001 /* TmuxWorkspacePaneOverlayView.swift */; };
+		AC71FE5A0000000000000007 /* TnuxColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC71FE5A0000000000000008 /* TnuxColors.swift */; };
 		5A7E11AA0000000000000109 /* TnuxMenusAndColorsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A7E11AA000000000000010A /* TnuxMenusAndColorsTests.swift */; };
 		D3284001A1B2C3D4E5F60718 /* TraditionalChineseIMENumpadRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3284002A1B2C3D4E5F60718 /* TraditionalChineseIMENumpadRegressionTests.swift */; };
 		A5001501 /* UITestRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001511 /* UITestRecorder.swift */; };
@@ -1362,6 +1366,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AC71FE5A0000000000000002 /* ActivePanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivePanes.swift; sourceTree = "<group>"; };
+		AC71FE5A0000000000000006 /* ActivePanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivePanesTests.swift; sourceTree = "<group>"; };
+		AC71FE5A0000000000000004 /* ActivePanesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivePanesView.swift; sourceTree = "<group>"; };
 		A9E010000000000000000006 /* agent-session-react */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "agent-session-react"; sourceTree = "<group>"; };
 		A9E010000000000000000007 /* agent-session-solid */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "agent-session-solid"; sourceTree = "<group>"; };
 		ACA7C4A70000000000000004 /* AgentChatHookSessionStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentChatHookSessionStore.swift; sourceTree = "<group>"; };
@@ -2465,6 +2472,7 @@
 		B35751000000000000000001 /* TmuxResumeParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxResumeParser.swift; sourceTree = "<group>"; };
 		E30760050000000000000001 /* TmuxWorkspacePaneOverlayRenderState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxWorkspacePaneOverlayRenderState.swift; sourceTree = "<group>"; };
 		E30760000000000000000001 /* TmuxWorkspacePaneOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxWorkspacePaneOverlayView.swift; sourceTree = "<group>"; };
+		AC71FE5A0000000000000008 /* TnuxColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TnuxColors.swift; sourceTree = "<group>"; };
 		5A7E11AA000000000000010A /* TnuxMenusAndColorsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TnuxMenusAndColorsTests.swift; sourceTree = "<group>"; };
 		D3284002A1B2C3D4E5F60718 /* TraditionalChineseIMENumpadRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraditionalChineseIMENumpadRegressionTests.swift; sourceTree = "<group>"; };
 		A5001511 /* UITestRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestRecorder.swift; sourceTree = "<group>"; };
@@ -3216,6 +3224,9 @@
 				C4160A030000000000000002 /* AppDelegate+ClosedItemHistory.swift */,
 				C4160A040000000000000002 /* AppDelegate+FocusHistoryContextMenu.swift */,
 				C4160A05000000000000000A /* SidebarPanesViews.swift */,
+				AC71FE5A0000000000000002 /* ActivePanes.swift */,
+				AC71FE5A0000000000000008 /* TnuxColors.swift */,
+				AC71FE5A0000000000000004 /* ActivePanesView.swift */,
 				C4160A050000000000000008 /* SidebarPanesModel.swift */,
 				C4160A050000000000000006 /* PaneActionHistory.swift */,
 				C4160A050000000000000004 /* AppDelegate+PaneLastActionRefresh.swift */,
@@ -3880,6 +3891,7 @@
 				5A7E11AA0000000000000106 /* PaneFocusSchemeTests.swift */,
 				5A7E11AA0000000000000108 /* WorkspacePaneArrangeTests.swift */,
 				5A7E11AB0000000000000004 /* SidebarPanesModelTests.swift */,
+				AC71FE5A0000000000000006 /* ActivePanesTests.swift */,
 				5A7E11AB0000000000000002 /* PaneActionHistoryTests.swift */,
 				5A7E11AA000000000000010C /* ClaudeTranscriptLastActionTests.swift */,
 				5A7E11AA000000000000010A /* TnuxMenusAndColorsTests.swift */,
@@ -4408,6 +4420,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC71FE5A0000000000000001 /* ActivePanes.swift in Sources */,
+				AC71FE5A0000000000000003 /* ActivePanesView.swift in Sources */,
 				ACA7C4A70000000000000003 /* AgentChatHookSessionStore.swift in Sources */,
 				CDFE000000000000000000A1 /* AgentChatProseStreamer.swift in Sources */,
 				ACA7C4A70000000000000001 /* AgentChatSessionRecord.swift in Sources */,
@@ -5110,6 +5124,7 @@
 				B35751000000000000000002 /* TmuxResumeParser.swift in Sources */,
 				E30760050000000000000002 /* TmuxWorkspacePaneOverlayRenderState.swift in Sources */,
 				E30760000000000000000002 /* TmuxWorkspacePaneOverlayView.swift in Sources */,
+				AC71FE5A0000000000000007 /* TnuxColors.swift in Sources */,
 				A5001501 /* UITestRecorder.swift in Sources */,
 				C0DE3150A00000000000001 /* Update/MinimalModeSidebarControls.swift in Sources */,
 				C4160A060000000000000001 /* Update/TitlebarChromeGeometryReporting.swift in Sources */,
@@ -5295,6 +5310,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC71FE5A0000000000000005 /* ActivePanesTests.swift in Sources */,
 				CDFE000000000000000000C1 /* AgentChatProseStreamerTests.swift in Sources */,
 				A9E020000000000000000005 /* AgentExecutableResolverTests.swift in Sources */,
 				D36A00020000000000000001 /* AgentHibernationTests.swift in Sources */,

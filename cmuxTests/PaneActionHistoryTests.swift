@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -86,6 +87,40 @@ struct PaneActionHistoryTests {
         #expect(workspace.focusedPanelId == first)
     }
 
+    /// Lets the workspace selection's deferred side effects run.
+    @MainActor
+    private func drainMainQueue() async {
+        for _ in 0..<5 {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+    }
+
+    @MainActor
+    @Test("clicking a pane in another workspace lands on that pane, not the one last focused there")
+    func focusPaneInAnotherWorkspace() async throws {
+        let manager = TabManager()
+        let home = try #require(manager.selectedWorkspace)
+        let other = manager.addWorkspace(select: false)
+        let lastFocused = try #require(other.focusedPanelId)
+        let paneId = try #require(other.bonsplitController.focusedPaneId)
+        let clicked = try #require(other.splitPaneWithNewTerminal(
+            targetPane: paneId, orientation: .horizontal, insertFirst: false, workingDirectory: nil, initialInput: nil
+        )).id
+        manager.selectWorkspace(other)
+        other.focusPanel(lastFocused)
+        await drainMainQueue()
+        manager.selectWorkspace(home)
+        await drainMainQueue()
+        #expect(manager.selectedTabId == home.id)
+
+        #expect(manager.focusPane(panelId: clicked, workspaceId: other.id))
+        await drainMainQueue()
+        #expect(manager.selectedTabId == other.id)
+        #expect(other.focusedPanelId == clicked, "the pane you clicked, not \(lastFocused)")
+    }
+
     @MainActor
     @Test("entries are ordered by last action and skip panes without one; focus alone changes nothing")
     func entriesFromWorkspace() throws {
@@ -123,5 +158,18 @@ struct PaneActionHistoryTests {
         let title = PaneActionHistoryFormatter.menuTitle(for: entry)
         #expect(title.hasPrefix("golf — Scoring - Proyectos"))
         #expect(title.contains("\n"))
+    }
+
+    @Test("only a plain Return sends; Shift+Return and other new-line chords don't count")
+    func onlyPlainReturnCountsAsAction() {
+        let returnKey: UInt16 = 36, keypadEnter: UInt16 = 76, letterA: UInt16 = 0
+        #expect(PaneActionHistory.keySendsMessage(keyCode: returnKey, modifierFlags: []))
+        #expect(PaneActionHistory.keySendsMessage(keyCode: keypadEnter, modifierFlags: [.numericPad, .function]))
+        #expect(PaneActionHistory.keySendsMessage(keyCode: returnKey, modifierFlags: [.capsLock]))
+        #expect(!PaneActionHistory.keySendsMessage(keyCode: returnKey, modifierFlags: [.shift]), "Shift+Return is a new line")
+        #expect(!PaneActionHistory.keySendsMessage(keyCode: returnKey, modifierFlags: [.option]), "Option+Return is a new line")
+        #expect(!PaneActionHistory.keySendsMessage(keyCode: returnKey, modifierFlags: [.control]))
+        #expect(!PaneActionHistory.keySendsMessage(keyCode: returnKey, modifierFlags: [.command]))
+        #expect(!PaneActionHistory.keySendsMessage(keyCode: letterA, modifierFlags: []))
     }
 }

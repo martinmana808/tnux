@@ -13021,6 +13021,17 @@ class TerminalController {
             if let panelId = panelResolution.panelId, !tab.panels.keys.contains(panelId) {
                 return
             }
+            // Tnux: keep what each pane reported, even when the shared
+            // workspace entry below is unchanged (another pane said the same).
+            if let panelId = panelResolution.panelId {
+                tab.setPanelStatusEntry(
+                    SidebarStatusEntry(
+                        key: key, value: value, icon: icon, color: color, url: parsedURL,
+                        priority: priority, format: format, timestamp: Date()
+                    ),
+                    panelId: panelId
+                )
+            }
             guard Self.shouldReplaceStatusEntry(
                 current: tab.statusEntries[key],
                 key: key,
@@ -13067,6 +13078,7 @@ class TerminalController {
 
         scheduleSidebarMutation(target: target) { _, tab in
             _ = tab.statusEntries.removeValue(forKey: key)
+            tab.clearPanelStatusEntry(key: key, panelId: nil)
             tab.clearAgentPID(key: key)
         }
         return "OK"

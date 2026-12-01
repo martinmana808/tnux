@@ -221,6 +221,7 @@ extension Workspace {
         statusEntries.removeAll()
         clearAllAgentPIDs(refreshPorts: false)
         clearAllAgentLifecycleStates()
+        panelStatusEntriesByPanelId = [:]
         agentListeningPorts.removeAll()
         logEntries = snapshot.logEntries.map { entry in
             SidebarLogEntry(
@@ -2477,6 +2478,9 @@ final class Workspace: Identifiable, ObservableObject {
     var panelLastFocusedAt: [UUID: Date] = [:]
     /// Terminal panels currently painted with the focused-pane color scheme.
     var paneFocusSchemeActivePanelIds: Set<UUID> = []
+    /// Focused panes whose terminal did not exist yet when they were darkened;
+    /// the darkening is sent again once it is ready (see applyPaneFocusScheme).
+    var paneFocusSchemeReadyObservers: [UUID: NSObjectProtocol] = [:]
     private static var nextColorDotIndex = 0
     private static let goldenRatioConjugate = 0.618033988749895
 
@@ -2952,9 +2956,14 @@ final class Workspace: Identifiable, ObservableObject {
             backgroundOpacity: backgroundOpacity,
             sharesWindowBackdrop: sharesWindowBackdrop
         )
-        let borderHex = WindowChromeColorResolver()
-            .separatorColor(forChromeBackground: backgroundColor)
-            .hexString(includeAlpha: true)
+        // Tnux: a divider color picked in Settings > Tnux Colors wins.
+        let borderHex = TnuxPalette.picked(.divider).map { "#" + PaneFocusColorScheme.hex($0) + "FF" }
+            ?? WindowChromeColorResolver()
+                .separatorColor(forChromeBackground: backgroundColor)
+                .hexString(includeAlpha: true)
+        // Tnux: the focused pane's tab bar is as dark as its terminal, so the
+        // whole pane reads as one darker block.
+        let focusedTabBarHex = "#" + PaneFocusColorScheme.hex(PaneFocusColorScheme.focusedBackground(themeBackground: backgroundColor))
 
         if sharesWindowBackdrop {
             return .init(
@@ -2962,7 +2971,8 @@ final class Workspace: Identifiable, ObservableObject {
                 tabBarBackgroundHex: "#00000000",
                 splitButtonBackdropHex: "#00000000",
                 paneBackgroundHex: "#00000000",
-                borderHex: borderHex
+                borderHex: borderHex,
+                focusedTabBarBackgroundHex: focusedTabBarHex
             )
         }
 
@@ -2977,7 +2987,8 @@ final class Workspace: Identifiable, ObservableObject {
             tabBarBackgroundHex: surfaceHex,
             splitButtonBackdropHex: surfaceHex,
             paneBackgroundHex: paneBackgroundHex,
-            borderHex: borderHex
+            borderHex: borderHex,
+            focusedTabBarBackgroundHex: focusedTabBarHex
         )
     }
 
@@ -3026,7 +3037,8 @@ final class Workspace: Identifiable, ObservableObject {
             lhs.tabBarBackgroundHex == rhs.tabBarBackgroundHex &&
             lhs.splitButtonBackdropHex == rhs.splitButtonBackdropHex &&
             lhs.paneBackgroundHex == rhs.paneBackgroundHex &&
-            lhs.borderHex == rhs.borderHex
+            lhs.borderHex == rhs.borderHex &&
+            lhs.focusedTabBarBackgroundHex == rhs.focusedTabBarBackgroundHex
     }
 
     private static func bonsplitChromeColorsLogDescription(
@@ -3591,6 +3603,9 @@ final class Workspace: Identifiable, ObservableObject {
     private var layoutFollowUpStalledAttemptCount = 0
     private var pendingReparentFocusSuppressionViews: [ObjectIdentifier: GhosttySurfaceScrollView] = [:]
     private var portalRenderingEnabled = true
+    /// Tnux ACTIVE view: which of this workspace's panes are on screen as
+    /// tiles. `nil` when ACTIVE is closed and the layout decides.
+    private(set) var activeTilePanelIds: Set<UUID>?
     private var agentHibernationAutoResumePresentationVisible = true
     private var isAttemptingLayoutFollowUp = false
     private var isNormalizingPinnedTabOrder = false
@@ -5157,6 +5172,7 @@ final class Workspace: Identifiable, ObservableObject {
         statusEntries.removeAll()
         clearAllAgentPIDs(refreshPorts: false)
         clearAllAgentLifecycleStates()
+        panelStatusEntriesByPanelId = [:]
         agentListeningPorts.removeAll()
         latestConversationMessage = nil
         latestSubmittedMessage = nil
@@ -9358,6 +9374,9 @@ final class Workspace: Identifiable, ObservableObject {
     func detachSurface(panelId: UUID) -> DetachedSurfaceTransfer? {
         guard let tabId = surfaceIdFromPanelId(panelId) else { return nil }
         guard let sourcePanel = panels[panelId] else { return nil }
+        // Tnux: the focused look belongs to this workspace; the destination
+        // applies its own if the pane is focused there.
+        applyPaneFocusScheme(panelId: panelId, active: false)
         let sourcePaneId = paneId(forPanelId: panelId)
         let shouldSkipControlMasterCleanupAfterDetach =
             activeRemoteTerminalSurfaceIds.contains(panelId)
@@ -9942,6 +9961,26 @@ final class Workspace: Identifiable, ObservableObject {
         bonsplitController.clearPaneZoom()
     }
 
+    /// Leaves split zoom when another pane fills the workspace, so jumping
+    /// to `panelId` (palette search) lands on the full layout with that
+    /// pane visible. A no-op when the target is the zoomed pane itself.
+    @discardableResult
+    func exitSplitZoomIfHiding(panelId: UUID) -> Bool {
+        guard layoutMode != .canvas,
+              let zoomedPaneId = bonsplitController.zoomedPaneId,
+              let targetPaneId = paneId(forPanelId: panelId),
+              zoomedPaneId != targetPaneId,
+              bonsplitController.clearPaneZoom() else { return false }
+        _ = reconcileTerminalPortalVisibilityForCurrentRenderedLayout()
+        _ = reconcileBrowserPortalVisibilityForCurrentRenderedLayout(reason: "workspace.exitSplitZoomIfHiding")
+        beginEventDrivenLayoutFollowUp(
+            reason: "workspace.exitSplitZoomIfHiding",
+            browserExitFocusPanelId: browserPanel(for: panelId) != nil ? panelId : nil,
+            includeGeometry: true
+        )
+        return true
+    }
+
     @discardableResult
     func toggleSplitZoom(panelId: UUID) -> Bool {
         let wasSplitZoomed = bonsplitController.isSplitZoomed
@@ -10068,6 +10107,18 @@ final class Workspace: Identifiable, ObservableObject {
             hideAllTerminalPortalViews()
             hideAllBrowserPortalViews()
         }
+    }
+
+    func setActiveTilePanelIds(_ panelIds: Set<UUID>?) {
+        activeTilePanelIds = panelIds
+    }
+
+    /// While ACTIVE is open several workspaces are on screen at once. Only the
+    /// selected one may hold the keyboard, and only through a tile.
+    private var mayHoldKeyboardFocus: Bool {
+        guard let activeTilePanelIds else { return true }
+        guard owningTabManager?.selectedTabId == id, let focusedPanelId else { return false }
+        return activeTilePanelIds.contains(focusedPanelId)
     }
 
     func setAgentHibernationAutoResumePresentationVisible(_ isVisible: Bool) {
@@ -10228,7 +10279,7 @@ final class Workspace: Identifiable, ObservableObject {
     }
 
     private func reconcileFocusState() {
-        guard portalRenderingEnabled else { return }
+        guard portalRenderingEnabled, mayHoldKeyboardFocus else { return }
         guard !isReconcilingFocusState else { return }
         isReconcilingFocusState = true
         defer { isReconcilingFocusState = false }
@@ -10787,6 +10838,9 @@ final class Workspace: Identifiable, ObservableObject {
 
     private func renderedVisiblePanelIdsForCurrentLayout() -> Set<UUID> {
         guard portalRenderingEnabled else { return [] }
+        if let activeTilePanelIds {
+            return activeTilePanelIds.filter { panels[$0] != nil }
+        }
         // Canvas mode renders one panel per canvas pane — its selected tab.
         // Background tabs are unmounted, so reporting them as rendered makes
         // the terminal window portal float them at stale frames (chromeless
@@ -10819,7 +10873,7 @@ final class Workspace: Identifiable, ObservableObject {
     }
 
     func agentHibernationVisiblePanelIdsForCurrentLayout() -> Set<UUID> {
-        guard agentHibernationAutoResumePresentationVisible else { return [] }
+        guard agentHibernationAutoResumePresentationVisible || activeTilePanelIds != nil else { return [] }
         return renderedVisiblePanelIdsForCurrentLayout()
     }
 
@@ -10846,7 +10900,7 @@ final class Workspace: Identifiable, ObservableObject {
                 terminalPanel.hostedView.setVisibleInUI(shouldBeVisible)
                 didChange = true
             }
-            let shouldBeActive = shouldBeVisible && focusedPanelId == terminalPanel.id && !rightSidebarOwnsFocus
+            let shouldBeActive = shouldBeVisible && focusedPanelId == terminalPanel.id && !rightSidebarOwnsFocus && mayHoldKeyboardFocus
             if terminalPanel.hostedView.debugPortalActive != shouldBeActive {
                 terminalPanel.hostedView.setActive(shouldBeActive)
                 didChange = true
@@ -11868,7 +11922,10 @@ extension Workspace: BonsplitDelegate {
         // portal layer can remain visible above the newly selected tab.
         hideBrowserPortalsForDeselectedTabs(inPane: focusedPane, selectedTabId: selectedTabId)
 
-        if let focusWindow = activationWindow(for: panel) {
+        // In ACTIVE this workspace can be on screen without being the one you
+        // are typing in: closing one of its panes must not move the keyboard.
+        let mayTakeKeyboard = mayHoldKeyboardFocus
+        if mayTakeKeyboard, let focusWindow = activationWindow(for: panel) {
             yieldForeignOwnedFocusIfNeeded(
                 in: focusWindow,
                 targetPanelId: panelId,
@@ -11876,11 +11933,13 @@ extension Workspace: BonsplitDelegate {
             )
         }
 
-        activatePanel(
-            panel,
-            focusIntent: activationIntent,
-            reassertAppKitFocus: reassertAppKitFocus
-        )
+        if mayTakeKeyboard {
+            activatePanel(
+                panel,
+                focusIntent: activationIntent,
+                reassertAppKitFocus: reassertAppKitFocus
+            )
+        }
         let focusIntentAllowsBrowserOmnibarAutofocus =
             explicitFocusIntent ||
             TerminalController.socketCommandAllowsInAppFocusMutations()
@@ -11895,7 +11954,7 @@ extension Workspace: BonsplitDelegate {
 
         // Converge AppKit first responder with bonsplit's selected tab in the focused pane.
         // Without this, keyboard input can remain on a different terminal than the blue tab indicator.
-        if reassertAppKitFocus, let terminalPanel = panel as? TerminalPanel {
+        if reassertAppKitFocus, mayTakeKeyboard, let terminalPanel = panel as? TerminalPanel {
             if shouldMoveTerminalSurfaceFocus(for: activationIntent) {
                 if !terminalPanel.hostedView.isSurfaceViewFirstResponder() {
 #if DEBUG
@@ -11919,7 +11978,7 @@ extension Workspace: BonsplitDelegate {
             }
         }
 
-        if shouldRestoreFocusIntentAfterActivation(activationIntent) {
+        if mayTakeKeyboard, shouldRestoreFocusIntentAfterActivation(activationIntent) {
             _ = panel.restoreFocusIntent(activationIntent)
         }
 

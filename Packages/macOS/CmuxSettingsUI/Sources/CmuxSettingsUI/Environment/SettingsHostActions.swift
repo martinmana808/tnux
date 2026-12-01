@@ -1,3 +1,4 @@
+import CmuxSettings
 import Foundation
 
 /// Host-supplied callbacks the package's section views invoke for
@@ -159,9 +160,17 @@ public protocol SettingsHostActions: AnyObject {
     /// to the same instance the overlay renderer reads (rather than a package
     /// singleton). Previews/tests get a fresh isolated store via the default.
     func sleepyModeStore() -> SleepyModeSettingsStore
+
+    /// The color Tnux uses for `key` when the user has not picked one,
+    /// derived from the terminal theme (`#RRGGBB`). The Tnux Colors section
+    /// shows it in the picker. Nil when the host cannot tell (previews).
+    func tnuxColorDefaultHex(_ key: TnuxColorKey) -> String?
 }
 
 public extension SettingsHostActions {
+    /// Default: unknown, for hosts without a terminal theme (previews/tests).
+    func tnuxColorDefaultHex(_ key: TnuxColorKey) -> String? { nil }
+
     func openMobilePairingWindow() {}
 
     /// Default no-op preview action for hosts without a Sleepy Mode overlay.

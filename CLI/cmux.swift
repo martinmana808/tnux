@@ -295,6 +295,41 @@ final class ClaudeHookSessionStore {
         }
     }
 
+    /// Tnux: records where a session's pane really is: moved to another
+    /// workspace (panes keep their surface id), or a record that an earlier
+    /// misrouted hook pointed at another pane. The active slots this session
+    /// held follow it, so the pane it was wrongly attached to stops treating
+    /// its own session's hooks as stale.
+    func relocate(sessionId: String, toWorkspaceId workspaceId: String, surfaceId: String? = nil) throws {
+        let normalized = normalizeSessionId(sessionId)
+        guard !normalized.isEmpty, let workspaceId = normalizeOptional(workspaceId) else { return }
+        let surfaceId = normalizeOptional(surfaceId)
+        try withLockedState { state in
+            guard var record = state.sessions[normalized] else { return }
+            let previousWorkspaceId = record.workspaceId
+            let previousSurfaceId = record.surfaceId
+            let newSurfaceId = surfaceId ?? previousSurfaceId
+            guard previousWorkspaceId != workspaceId || previousSurfaceId != newSurfaceId else { return }
+            record.workspaceId = workspaceId
+            record.surfaceId = newSurfaceId
+            state.sessions[normalized] = record
+            if previousWorkspaceId != workspaceId,
+               let slot = state.activeSessionsByWorkspace[previousWorkspaceId], slot.sessionId == normalized {
+                state.activeSessionsByWorkspace.removeValue(forKey: previousWorkspaceId)
+                if state.activeSessionsByWorkspace[workspaceId] == nil {
+                    state.activeSessionsByWorkspace[workspaceId] = slot
+                }
+            }
+            if previousSurfaceId != newSurfaceId,
+               let slot = state.activeSessionsBySurface[previousSurfaceId], slot.sessionId == normalized {
+                state.activeSessionsBySurface.removeValue(forKey: previousSurfaceId)
+                if state.activeSessionsBySurface[newSurfaceId] == nil {
+                    state.activeSessionsBySurface[newSurfaceId] = slot
+                }
+            }
+        }
+    }
+
     struct AutoNamingRecentMessagesSnapshot {
         var messages: [AutoNamingTranscriptMessage]
         var totalMessageCount: Int
@@ -1551,8 +1586,13 @@ final class ClaudeHookSessionStore {
         state.activeSessionsByWorkspace = state.activeSessionsByWorkspace.filter { _, active in
             active.updatedAt >= cutoff && state.sessions[active.sessionId] != nil
         }
-        state.activeSessionsBySurface = state.activeSessionsBySurface.filter { _, active in
-            active.updatedAt >= cutoff && state.sessions[active.sessionId] != nil
+        // Tnux: a session lives in one pane. A slot it left behind elsewhere (a
+        // misrouted hook, a resume in another pane) would make that pane's own
+        // session look stale and silence every hook it sends.
+        state.activeSessionsBySurface = state.activeSessionsBySurface.filter { surfaceId, active in
+            guard active.updatedAt >= cutoff, let session = state.sessions[active.sessionId] else { return false }
+            guard let home = normalizeOptional(session.surfaceId) else { return true }
+            return home.caseInsensitiveCompare(surfaceId) == .orderedSame
         }
     }
 
@@ -23076,6 +23116,39 @@ struct CMUXCLI {
         let rawInput = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
         let parsedInput = parseClaudeHookInput(rawInput: rawInput)
         let sessionStore = ClaudeHookSessionStore()
+        // Tnux: the session record names the workspace the session started in.
+        // A pane moved to another workspace keeps its surface id, so follow the
+        // surface to where it lives now; otherwise every later hook (Running,
+        // Idle, Needs input) updates the old workspace and the pane's own row
+        // never changes.
+        // An earlier misrouted hook may also have saved another pane's surface
+        // into the record. When the surface Claude was launched in (stable
+        // across moves) and the live tty/PID binding agree on a pane, that
+        // pane is the truth; one signal alone could be leaked env, so a lone
+        // binding never overrides the record.
+        func lookupMappedSession(_ sessionId: String) -> ClaudeHookSessionRecord? {
+            guard var record = try? sessionStore.lookup(sessionId: sessionId) else { return nil }
+            if let launchSurfaceId = nonEmptyClaudeHookIdentifier(surfaceArg),
+               hookSurfaceFlag == nil,
+               let own = callerTTYBindingProvider?(),
+               own.surfaceId.caseInsensitiveCompare(launchSurfaceId) == .orderedSame,
+               (own.surfaceId.caseInsensitiveCompare(record.surfaceId) != .orderedSame
+                || own.workspaceId.caseInsensitiveCompare(record.workspaceId) != .orderedSame) {
+                try? sessionStore.relocate(sessionId: sessionId, toWorkspaceId: own.workspaceId, surfaceId: own.surfaceId)
+                record.workspaceId = own.workspaceId
+                record.surfaceId = own.surfaceId
+                return record
+            }
+            if let currentWorkspaceId = currentWorkspaceIdForMovedClaudeHookSurface(
+                surfaceId: record.surfaceId,
+                recordedWorkspaceId: record.workspaceId,
+                client: client
+            ) {
+                try? sessionStore.relocate(sessionId: sessionId, toWorkspaceId: currentWorkspaceId)
+                record.workspaceId = currentWorkspaceId
+            }
+            return record
+        }
         telemetry.breadcrumb(
             "claude-hook.input",
             data: [
@@ -23237,7 +23310,7 @@ struct CMUXCLI {
             do {
                 // Turn ended. Don't consume session or clear PID — Claude is still alive.
                 // Notification hook handles user-facing notifications; SessionEnd handles cleanup.
-                let mappedSession = parsedInput.sessionId.flatMap { try? sessionStore.lookup(sessionId: $0) }
+                let mappedSession = parsedInput.sessionId.flatMap { lookupMappedSession($0) }
                 let workspaceId = try resolvePreferredWorkspaceIdForClaudeHook(
                     preferred: mappedSession?.workspaceId,
                     fallback: workspaceArg,
@@ -23327,29 +23400,22 @@ struct CMUXCLI {
                     workspaceId: workspaceId,
                     surfaceId: surfaceId
                 )
-                if hasPendingBackgroundWork {
-                    // The turn ended but a background task or scheduled wakeup is
-                    // still live, so the pane is not idle — show it as still
-                    // running rather than the misleading "Idle". Reuse the shared
-                    // generic-agent status strings so the pill stays localized.
-                    try? setClaudeStatus(
-                        client: client,
-                        workspaceId: workspaceId,
-                        surfaceId: surfaceId,
-                        value: String(localized: "agent.generic.status.running", defaultValue: "Running"),
-                        icon: "bolt.fill",
-                        color: "#4C8DFF"
-                    )
-                } else {
-                    try? setClaudeStatus(
-                        client: client,
-                        workspaceId: workspaceId,
-                        surfaceId: surfaceId,
-                        value: String(localized: "agent.generic.notification.status.idle", defaultValue: "Idle"),
-                        icon: "pause.circle.fill",
-                        color: "#8E8E93"
-                    )
-                }
+                // Tnux: the turn ended, so the status is Idle even when a
+                // background shell, Monitor or scheduled wakeup is still live.
+                // Those can outlive the turn indefinitely (a dev server), and
+                // kept the pane in "Running" with nothing happening. If the
+                // work wakes Claude up, its next tool call sets Running again.
+                // The lifecycle above still says running, so hibernation keeps
+                // leaving such panes alone and the sidebar shows them as "In
+                // Background" (Idle status plus a running lifecycle).
+                try? setClaudeStatus(
+                    client: client,
+                    workspaceId: workspaceId,
+                    surfaceId: surfaceId,
+                    value: String(localized: "agent.generic.notification.status.idle", defaultValue: "Idle"),
+                    icon: "pause.circle.fill",
+                    color: "#8E8E93"
+                )
                 if let completion {
                     let title = String(
                         localized: "cli.claude-hook.notification.title",
@@ -23375,7 +23441,7 @@ struct CMUXCLI {
 
         case "prompt-submit":
             telemetry.breadcrumb("claude-hook.prompt-submit")
-            let mappedSession = parsedInput.sessionId.flatMap { try? sessionStore.lookup(sessionId: $0) }
+            let mappedSession = parsedInput.sessionId.flatMap { lookupMappedSession($0) }
             let workspaceId = try resolvePreferredWorkspaceIdForClaudeHook(
                 preferred: mappedSession?.workspaceId,
                 fallback: workspaceArg,
@@ -23486,7 +23552,7 @@ struct CMUXCLI {
             // already covers turn telemetry for this turn.
             didSendFeedTelemetry = true
             do {
-                let mappedSession = parsedInput.sessionId.flatMap { try? sessionStore.lookup(sessionId: $0) }
+                let mappedSession = parsedInput.sessionId.flatMap { lookupMappedSession($0) }
                 let workspaceId = try resolvePreferredWorkspaceIdForClaudeHook(
                     preferred: mappedSession?.workspaceId,
                     fallback: workspaceArg,
@@ -23526,7 +23592,7 @@ struct CMUXCLI {
             // clients, nested payloads) can still gate under the right setting.
             let classifiedSubtitle = summary.subtitle
 
-            let mappedSession = parsedInput.sessionId.flatMap { try? sessionStore.lookup(sessionId: $0) }
+            let mappedSession = parsedInput.sessionId.flatMap { lookupMappedSession($0) }
             let workspaceId = try resolvePreferredWorkspaceIdForClaudeHook(
                 preferred: mappedSession?.workspaceId,
                 fallback: workspaceArg,
@@ -23619,12 +23685,19 @@ struct CMUXCLI {
                 }
             }
 
-            // An idle reminder while background work is still pending is not a
-            // real "waiting for input" state: the pane is still running (the Stop
-            // hook set it to Running) and the app suppresses this banner. Skip the
-            // "Needs input" pill/lifecycle so the idle nag can't undo the Running
-            // status; the app still gates the (tagged) notification itself.
-            let suppressNeedsInputState = (notifyCategory == .idleReminder && notifyPending)
+            // Tnux: the idle reminder (`idle_prompt`, ~60s after a turn ends) is
+            // never a "Needs input" state. The turn is over and the Stop hook
+            // already set Idle; flipping the pane to Needs input a minute later
+            // made every finished pane look blocked on a question. Needs input
+            // means Claude is blocked on you (a permission prompt, a question,
+            // a plan to approve); a finished turn you have not read shows as
+            // Unread in the sidebar instead. A "Completed" cue is a finished
+            // turn too. Untyped "waiting" text from older clients is ambiguous
+            // (it may be a real question), so only the typed idle_prompt and
+            // the pending case skip it. The app still gates the banner itself.
+            let suppressNeedsInputState = notificationType == "idle_prompt"
+                || notifyCategory == .turnComplete
+                || (notifyCategory == .idleReminder && notifyPending)
 
             // `.other` means "ungated, always deliver" — identical to an untagged
             // payload, so don't put it on the wire: the app parser accepts only
@@ -23725,7 +23798,7 @@ struct CMUXCLI {
             // Only clear when we are the primary cleanup path (Stop didn't fire first).
             // If Stop already consumed the session, consumedSession is nil and we skip
             // to avoid wiping the completion notification that Stop just delivered.
-            let mappedSession = parsedInput.sessionId.flatMap { try? sessionStore.lookup(sessionId: $0) }
+            let mappedSession = parsedInput.sessionId.flatMap { lookupMappedSession($0) }
             let fallbackWorkspaceId = try? resolvePreferredWorkspaceIdForClaudeHook(
                 preferred: mappedSession?.workspaceId,
                 fallback: workspaceArg,
@@ -23803,7 +23876,7 @@ struct CMUXCLI {
             telemetry.breadcrumb("claude-hook.pre-tool-use")
             // Clears "Needs input" status and notification when Claude resumes work
             // (e.g. after permission grant). Runs async so it doesn't block tool execution.
-            let mappedSession = parsedInput.sessionId.flatMap { try? sessionStore.lookup(sessionId: $0) }
+            let mappedSession = parsedInput.sessionId.flatMap { lookupMappedSession($0) }
             let workspaceId = try resolvePreferredWorkspaceIdForClaudeHook(
                 preferred: mappedSession?.workspaceId,
                 fallback: workspaceArg,
@@ -24537,6 +24610,33 @@ struct CMUXCLI {
         return items.contains(where: {
             ($0["id"] as? String) == candidate || ($0["ref"] as? String) == candidate
         })
+    }
+
+    /// Tnux: the workspace that holds `surfaceId` now, when it is no longer
+    /// `recordedWorkspaceId` (the pane was moved). nil when the surface is
+    /// still there, or is gone from every workspace.
+    private func currentWorkspaceIdForMovedClaudeHookSurface(
+        surfaceId rawSurfaceId: String,
+        recordedWorkspaceId: String,
+        client: SocketClient
+    ) -> String? {
+        guard let surfaceId = nonEmptyClaudeHookIdentifier(rawSurfaceId), isUUID(surfaceId),
+              !claudeHookSurfaceIsListed(surfaceId, workspaceId: recordedWorkspaceId, client: client),
+              let payload = try? client.sendV2(method: "debug.terminals") else {
+            return nil
+        }
+        let terminals = payload["terminals"] as? [[String: Any]] ?? []
+        for terminal in terminals {
+            guard let terminalSurfaceId = normalizedHandleValue(terminal["surface_id"] as? String),
+                  terminalSurfaceId.caseInsensitiveCompare(surfaceId) == .orderedSame,
+                  let workspaceId = normalizedHandleValue(terminal["workspace_id"] as? String),
+                  workspaceId.caseInsensitiveCompare(recordedWorkspaceId) != .orderedSame,
+                  claudeHookSurfaceIsListed(surfaceId, workspaceId: workspaceId, client: client) else {
+                continue
+            }
+            return workspaceId
+        }
+        return nil
     }
 
     private struct CallerTerminalBinding {

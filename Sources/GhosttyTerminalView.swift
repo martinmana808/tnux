@@ -1204,6 +1204,16 @@ class GhosttyApp {
             )
         }
         #endif
+        // Tnux: a pane background picked in Settings > Tnux Colors replaces
+        // the theme's, after every theme file.
+        if let paneBackgroundHex = TnuxColorKey.paneBackground.storedHex() {
+            loadInlineGhosttyConfig(
+                "background = \(paneBackgroundHex)",
+                into: config,
+                prefix: "tnux-pane-background",
+                logLabel: "tnux pane background"
+            )
+        }
         loadCJKFontFallbackIfNeeded(config)
         let renderingModeChanged = setUsesHostLayerBackground(
             true,
@@ -2284,6 +2294,10 @@ class GhosttyApp {
         scope: GhosttyDefaultBackgroundUpdateScope,
         forceNotify: Bool = false
     ) {
+        // Tnux: a pane background picked in Settings > Tnux Colors replaces
+        // the theme's wherever the default background is used (the layers
+        // behind the terminals, the sidebar, the focused pane's darkening).
+        let color = TnuxPalette.picked(.paneBackground) ?? color
         let previousScope = defaultBackgroundUpdateScope
         let previousScopeSource = defaultBackgroundScopeSource
         guard Self.shouldApplyDefaultBackgroundUpdate(currentScope: previousScope, incomingScope: scope) else {
@@ -5600,9 +5614,11 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     }
 
     override func keyDown(with event: NSEvent) {
-        // Return/Enter marks "last action" for the chip age gauge. One keycode
-        // compare per keystroke; all other keys skip it.
-        if event.keyCode == 36 || event.keyCode == 76, let panelId = terminalSurface?.id {
+        // A plain Return/Enter (a sent message or command) marks "last action"
+        // for the chip age gauge; Shift+Return and other new-line chords don't.
+        // One keycode compare per keystroke; all other keys skip it.
+        if PaneActionHistory.keySendsMessage(keyCode: event.keyCode, modifierFlags: event.modifierFlags),
+           let panelId = terminalSurface?.id {
             AppDelegate.shared?.notePaneAction(panelId: panelId)
         }
 #if DEBUG
@@ -8193,11 +8209,14 @@ final class GhosttySurfaceScrollView: NSView {
         )
     }
 
-    func prepareOwnedPortalHostForTransientReattach(hostId: ObjectIdentifier, reason: String) {
+    /// Whether the host still owned the portal. A host that lost it to another
+    /// one must leave the hosted view alone.
+    @discardableResult
+    func prepareOwnedPortalHostForTransientReattach(hostId: ObjectIdentifier, reason: String) -> Bool {
         surfaceView.terminalSurface?.preparePortalHostReplacementIfOwned(
             hostId: hostId,
             reason: reason
-        )
+        ) ?? true
     }
 
     init(surfaceView: GhosttyNSView) {
@@ -8863,6 +8882,7 @@ final class GhosttySurfaceScrollView: NSView {
         windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
         windowObservers.removeAll()
         guard let window else { return }
+        resendBackgroundFillAfterLayerTreeChange()
         windowObservers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
             object: window,
@@ -8942,17 +8962,48 @@ final class GhosttySurfaceScrollView: NSView {
     /// Applies the host-layer terminal fill and optionally clears the shared backdrop behind it.
     func setBackgroundColor(_ color: NSColor, clearsSharedWindowBackdrop: Bool = false) {
         guard let layer = backgroundView.layer else { return }
+        let insertsCutout = clearsSharedWindowBackdrop && sharedBackdropCutoutView == nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         synchronizeSharedBackdropCutout(visible: clearsSharedWindowBackdrop)
         layer.backgroundColor = color.cgColor
         layer.isOpaque = color.alphaComponent >= 1.0
         CATransaction.commit()
+        if insertsCutout {
+            // Inserting a Core Image filtered view rebuilds the layer tree on
+            // screen, and a fill set in that same pass never shows up (the
+            // first pane focus stayed undarkened). Send it again afterwards.
+            DispatchQueue.main.async { [weak self] in
+                self?.resendBackgroundFill()
+            }
+        }
         // The viewport border strokes the window-chrome separator color, which tracks the
         // terminal background/theme. Repaint it when the background changes (e.g. theme
         // switch) so a connected iOS device's visible-area border stays in sync.
         if !mobileViewportBorderOverlayView.isHidden {
             mobileViewportBorderOverlayView.needsDisplay = true
+        }
+    }
+
+    /// A pane-local fill (the focused pane's darker background) set while the
+    /// view was off screen never shows once it lands in a window or turns
+    /// visible: the Core Image cutout rebuilds the layer tree. The pane focused
+    /// at launch stayed undarkened. Resend it after such a change.
+    private func resendBackgroundFillAfterLayerTreeChange() {
+        guard sharedBackdropCutoutView != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.resendBackgroundFill()
+        }
+    }
+
+    private func resendBackgroundFill() {
+        guard let layer = backgroundView.layer, let color = layer.backgroundColor else { return }
+        for fill in [NSColor.clear.cgColor, color] {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.backgroundColor = fill
+            CATransaction.commit()
+            CATransaction.flush()
         }
     }
 
@@ -9618,6 +9669,9 @@ final class GhosttySurfaceScrollView: NSView {
         }
         surfaceView.setVisibleInUI(visible)
         isHidden = !visible
+        if visible, !wasVisible {
+            resendBackgroundFillAfterLayerTreeChange()
+        }
         if wasVisible != visible, lastRequestedPortalOcclusionVisible != visible {
             lastRequestedPortalOcclusionVisible = visible
             surfaceView.terminalSurface?.setOcclusion(visible)
@@ -10258,6 +10312,12 @@ final class GhosttySurfaceScrollView: NSView {
     private func canRequestSurfaceFirstResponder(in window: NSWindow, reason: String) -> Bool {
         guard let terminalSurface = surfaceView.terminalSurface else {
             return true
+        }
+        // A tile of the ACTIVE view takes the keyboard when you choose it,
+        // never because its own workspace moved its focus.
+        if let activePanes = AppDelegate.shared?.tabManagerFor(tabId: terminalSurface.tabId)?.activePanes,
+           !activePanes.allowsProgrammaticFocus(workspaceId: terminalSurface.tabId) {
+            return false
         }
         let allowed = AppDelegate.shared?.allowsTerminalKeyboardFocus(
             workspaceId: terminalSurface.tabId,
@@ -12210,21 +12270,27 @@ struct GhosttyTerminalView: NSViewRepresentable {
         }
 #endif
 
+        var ownsPortal = true
         if let host = nsView as? HostContainerView {
             host.onDidMoveToWindow = nil
             host.onGeometryChanged = nil
-            hostedView?.prepareOwnedPortalHostForTransientReattach(
+            ownsPortal = hostedView?.prepareOwnedPortalHostForTransientReattach(
                 hostId: ObjectIdentifier(host),
                 reason: "dismantle"
-            )
+            ) ?? true
         }
 
         // SwiftUI can transiently dismantle/rebuild NSViewRepresentable instances during split
         // tree updates. Do not drop the portal lease or force visible/active false here; that
         // causes avoidable blackouts when the same hosted view is rebound moments later.
-        hostedView?.setFocusHandler(nil)
-        hostedView?.setTriggerFlashHandler(nil)
-        hostedView?.setDropZoneOverlay(zone: nil)
+        // Another host took the terminal over in this same update (ACTIVE view,
+        // pane moves) and installed its own handlers: clearing them here would
+        // leave the terminal unable to report that it got the focus.
+        if ownsPortal {
+            hostedView?.setFocusHandler(nil)
+            hostedView?.setTriggerFlashHandler(nil)
+            hostedView?.setDropZoneOverlay(zone: nil)
+        }
         coordinator.hostedView = nil
 
         nsView.subviews.forEach { $0.removeFromSuperview() }

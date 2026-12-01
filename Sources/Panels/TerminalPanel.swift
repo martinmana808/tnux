@@ -60,8 +60,11 @@ final class TerminalPanel: Panel, ObservableObject {
     /// stripped and replaced by the workspace value (issue #5995).
     var seededWorkspaceEnvironment: [String: String] = [:]
 
+    /// Title of a terminal that has not reported one.
+    nonisolated static let defaultTitle = "Terminal"
+
     /// Published title from the terminal process
-    @Published private(set) var title: String = "Terminal"
+    @Published private(set) var title: String = TerminalPanel.defaultTitle
 
     /// Published directory from the terminal
     @Published private(set) var directory: String = ""
@@ -121,7 +124,7 @@ final class TerminalPanel: Panel, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     var displayTitle: String {
-        title.isEmpty ? "Terminal" : title
+        title.isEmpty ? Self.defaultTitle : title
     }
 
     var displayIcon: String? {

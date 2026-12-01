@@ -226,6 +226,9 @@ class TabManager: ObservableObject {
     /// expanding a group on focus) that would mutate restored state mid-restore.
     private var isRestoringSessionSnapshot: Bool = false
     @Published private(set) var isWorkspaceCycleHot: Bool = false
+    /// Tnux ACTIVE view: the temporary grid replaces the workspaces on screen.
+    @Published private(set) var isShowingActivePanes = false
+    private(set) lazy var activePanes = ActivePanesModel(tabManager: self)
     @Published private(set) var pendingBackgroundWorkspaceLoadIds: Set<UUID> = []
     @Published private(set) var mountedBackgroundWorkspaceLoadIds: Set<UUID> = []
     @Published private(set) var debugPinnedWorkspaceLoadIds: Set<UUID> = []
@@ -290,6 +293,7 @@ class TabManager: ObservableObject {
     /// chain, run synchronously after storage changed.
     func selectedWorkspaceIdDidChange(from oldValue: UUID?) {
             guard selectedTabId != oldValue else { return }
+            activePanes.leaveForNavigation()
             if !isRestoringSessionSnapshot {
                 workspaces.expandWorkspaceGroupForSelectionIfNeeded()
             }
@@ -2135,6 +2139,7 @@ class TabManager: ObservableObject {
         UITestRecorder.incrementInt("closePanelInvocations")
 #endif
         guard !closeConfirmationInFlight else { return }
+        guard !refusesLayoutCommandWhileShowingActivePanes() else { return }
         guard let selectedId = selectedTabId,
               let tab = tabs.first(where: { $0.id == selectedId }) else { return }
         reconcileFocusedPanelFromFirstResponderForKeyboard()
@@ -2148,6 +2153,7 @@ class TabManager: ObservableObject {
 
     func closeOtherTabsInFocusedPaneWithConfirmation() {
         guard !closeConfirmationInFlight else { return }
+        guard !refusesLayoutCommandWhileShowingActivePanes() else { return }
         guard let plan = closeOtherTabsInFocusedPanePlan() else { return }
 
         if CloseTabWarningStore(defaults: closeTabWarningDefaults).shouldConfirmClose(requiresConfirmation: true, source: .shortcut) {
@@ -2170,6 +2176,7 @@ class TabManager: ObservableObject {
         UITestRecorder.incrementInt("closeTabInvocations")
 #endif
         guard !closeConfirmationInFlight else { return }
+        guard !refusesLayoutCommandWhileShowingActivePanes() else { return }
         let sidebarSelectionIds = orderedSidebarSelectedWorkspaceIds()
         if sidebarSelectionIds.count > 1 {
             closeWorkspacesWithConfirmation(sidebarSelectionIds, allowPinned: true)
@@ -2304,6 +2311,7 @@ class TabManager: ObservableObject {
     }
 
     func selectWorkspace(_ workspace: Workspace) {
+        activePanes.leaveForNavigation()
 #if DEBUG
         debugPrimeWorkspaceSwitchTrigger("select", to: workspace.id)
 #endif
@@ -3348,6 +3356,7 @@ class TabManager: ObservableObject {
         dismissRestoredUnreadOnResume: Bool? = nil
     ) {
         guard let tab = tabs.first(where: { $0.id == tabId }) else { return }
+        activePanes.leaveForNavigation()
         let targetPanelId = surfaceId.flatMap { panelId(forSurfaceOrPanelId: $0, in: tab) }
         if let targetPanelId {
             // Keep selected-surface intent stable across selectedTabId didSet async restore.
@@ -3386,6 +3395,32 @@ class TabManager: ObservableObject {
                 )
             }
         }
+    }
+
+    /// Focuses a pane at home without bringing its workspace on screen, for
+    /// the tiles of the ACTIVE view.
+    @discardableResult
+    func focusPaneInPlace(panelId: UUID, workspaceId: UUID, trigger: FocusPanelTrigger) -> Bool {
+        guard let workspace = tabs.first(where: { $0.id == workspaceId }), workspace.panels[panelId] != nil else { return false }
+        // The selection's async side effects focus this panel, not the one
+        // last focused in that workspace.
+        lastFocusedPanelByTab[workspaceId] = panelId
+        selectWorkspaceId(workspaceId, notificationDismissalContext: nil)
+        workspace.focusPanelFollowingZoom(panelId, trigger: trigger)
+        return true
+    }
+
+    func setShowingActivePanes(_ isShowing: Bool) {
+        isShowingActivePanes = isShowing
+    }
+
+    /// Split, close and arrange act on the focused pane's workspace, which is
+    /// off screen while ACTIVE is open. (Zoom zooms the tile instead; see
+    /// `toggleFocusedSplitZoom`.)
+    func refusesLayoutCommandWhileShowingActivePanes() -> Bool {
+        guard isShowingActivePanes else { return false }
+        NSSound.beep()
+        return true
     }
 
     @discardableResult
@@ -3643,12 +3678,14 @@ class TabManager: ObservableObject {
 
     /// Create a new terminal surface in the focused pane of the selected workspace
     func newSurface() {
+        guard !refusesLayoutCommandWhileShowingActivePanes() else { return }
         // Cmd+T should always focus the newly created surface.
         selectedWorkspace?.clearSplitZoom()
         selectedWorkspace?.newTerminalSurfaceInFocusedPane(focus: true)
     }
 
     func newSurface(initialInput: String) {
+        guard !refusesLayoutCommandWhileShowingActivePanes() else { return }
         selectedWorkspace?.clearSplitZoom()
         selectedWorkspace?.newTerminalSurfaceInFocusedPane(focus: true, initialInput: initialInput)
     }
@@ -3658,6 +3695,7 @@ class TabManager: ObservableObject {
     /// Create a new split in the current tab
     @discardableResult
     func createSplit(direction: SplitDirection) -> UUID? {
+        guard !refusesLayoutCommandWhileShowingActivePanes() else { return nil }
         guard let selectedTabId,
               let tab = tabs.first(where: { $0.id == selectedTabId }),
               let focusedPanelId = tab.focusedPanelId else { return nil }
@@ -3677,6 +3715,7 @@ class TabManager: ObservableObject {
     /// Create a new browser split from the currently focused panel.
     @discardableResult
     func createBrowserSplit(direction: SplitDirection, url: URL? = nil) -> UUID? {
+        guard !refusesLayoutCommandWhileShowingActivePanes() else { return nil }
         guard let selectedTabId,
               let tab = tabs.first(where: { $0.id == selectedTabId }),
               let focusedPanelId = tab.focusedPanelId else { return nil }
@@ -3735,6 +3774,7 @@ class TabManager: ObservableObject {
     /// Lay the selected workspace's panes out as an even grid.
     @discardableResult
     func arrangePanes(rows: Int? = nil, columns: Int? = nil) -> Bool {
+        guard !isShowingActivePanes else { return false }
         guard let selectedTabId,
               let tab = tabs.first(where: { $0.id == selectedTabId }) else { return false }
         if let rows { return tab.arrangePanes(rows: rows) }
@@ -3882,8 +3922,10 @@ class TabManager: ObservableObject {
     }
 
     /// Toggle zoom for the currently focused panel in the selected workspace.
+    /// While ACTIVE is open it zooms the tile you are in instead.
     @discardableResult
     func toggleFocusedSplitZoom() -> Bool {
+        guard !isShowingActivePanes else { return activePanes.toggleZoom() }
         guard let tab = selectedWorkspace,
               let focusedPanelId = tab.focusedPanelId else { return false }
         return tab.toggleSplitZoom(panelId: focusedPanelId)

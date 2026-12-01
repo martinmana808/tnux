@@ -1,6 +1,7 @@
 import AppKit
 import CMUXMobileCore
 import CmuxWorkspaces
+import CmuxSettings
 import CmuxSettingsUI
 import CmuxFoundation
 import Foundation
@@ -83,6 +84,10 @@ final class HostSettingsActions: SettingsHostActions {
 
     func sleepyModeStore() -> SleepyModeSettingsStore {
         SleepyModeController.shared.store
+    }
+
+    func tnuxColorDefaultHex(_ key: TnuxColorKey) -> String? {
+        TnuxPalette.defaultHex(for: key, themeBackground: GhosttyApp.shared.defaultBackgroundColor)
     }
 
     func openConfigInExternalEditor() {

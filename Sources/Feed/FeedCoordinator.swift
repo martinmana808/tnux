@@ -402,13 +402,17 @@ extension FeedCoordinator {
 
         // Needs-input lifecycle drives the sidebar badge + hibernation state.
         tab.setAgentLifecycle(key: statusKey, panelId: panelId, lifecycle: .needsInput)
-        tab.statusEntries[statusKey] = SidebarStatusEntry(
+        let needsInputEntry = SidebarStatusEntry(
             key: statusKey,
             value: Self.needsInputStatusValue,
             icon: "bell.fill",
             color: "#4C8DFF",
             timestamp: Date()
         )
+        tab.statusEntries[statusKey] = needsInputEntry
+        if let panelId {
+            tab.setPanelStatusEntry(needsInputEntry, panelId: panelId)
+        }
 
         // Elevate the workspace so it floats to the top of the sidebar,
         // honoring the user's Reorder on Notification preference.
@@ -444,6 +448,11 @@ extension FeedCoordinator {
         if let panelId = target.panelId,
            tab.agentLifecycleStatesByPanelId[panelId]?[target.statusKey] == .needsInput {
             tab.setAgentLifecycle(key: target.statusKey, panelId: panelId, lifecycle: .running)
+        }
+        // Tnux: the pane's own copy of our "Needs input", under the same rule.
+        if let panelId = target.panelId,
+           tab.panelStatusEntriesByPanelId[panelId]?[target.statusKey]?.value == Self.needsInputStatusValue {
+            tab.clearPanelStatusEntry(key: target.statusKey, panelId: panelId)
         }
 
         // The status entry is workspace-level (keyed only by statusKey), so it

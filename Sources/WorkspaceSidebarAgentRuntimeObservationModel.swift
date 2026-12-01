@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import CmuxSidebar
 
 /// Owns agent runtime maps that affect whether structured sidebar statuses are visible.
 @MainActor
@@ -16,6 +17,12 @@ final class WorkspaceSidebarAgentRuntimeObservationModel {
     private(set) var agentPIDKeysByPanelId: [UUID: Set<String>] = [:]
     @ObservationIgnored
     private(set) var agentLifecycleStatesByPanelId: [UUID: [String: AgentHibernationLifecycleState]] = [:]
+    /// Tnux: the agent status each pane last reported (`set_status ... --panel`).
+    /// `statusEntries` on the workspace keeps one entry per key, so with
+    /// several Claude panes in a workspace the last hook to write wins for all
+    /// of them; the sidebar's pane rows and the Panes menu read this instead.
+    @ObservationIgnored
+    private(set) var panelStatusEntriesByPanelId: [UUID: [String: SidebarStatusEntry]] = [:]
     @ObservationIgnored
     private(set) var changeGeneration: UInt64 = 0
 
@@ -60,6 +67,12 @@ final class WorkspaceSidebarAgentRuntimeObservationModel {
     func setAgentLifecycleStatesByPanelId(_ newValue: [UUID: [String: AgentHibernationLifecycleState]]) {
         guard agentLifecycleStatesByPanelId != newValue else { return }
         agentLifecycleStatesByPanelId = newValue
+        notifyChanged()
+    }
+
+    func setPanelStatusEntriesByPanelId(_ newValue: [UUID: [String: SidebarStatusEntry]]) {
+        guard panelStatusEntriesByPanelId != newValue else { return }
+        panelStatusEntriesByPanelId = newValue
         notifyChanged()
     }
 

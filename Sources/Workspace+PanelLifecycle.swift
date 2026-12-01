@@ -6,6 +6,7 @@ import Darwin
 import CmuxPanes
 import Foundation
 import CmuxSidebar
+import CmuxTerminal
 
 extension Workspace {
     private static let structuredAgentHookStatusKeys = AgentHibernationLifecycleStatusKeys.allowedStatusKeys
@@ -37,6 +38,79 @@ extension Workspace {
         set { sidebarAgentRuntimeObservation.setAgentLifecycleStatesByPanelId(newValue) }
     }
 
+    /// Tnux: agent status per pane (see
+    /// ``WorkspaceSidebarAgentRuntimeObservationModel/panelStatusEntriesByPanelId``).
+    var panelStatusEntriesByPanelId: [UUID: [String: SidebarStatusEntry]] {
+        get { sidebarAgentRuntimeObservation.panelStatusEntriesByPanelId }
+        set { sidebarAgentRuntimeObservation.setPanelStatusEntriesByPanelId(newValue) }
+    }
+
+    /// Records the status a pane's agent reported. Called by every writer of
+    /// `statusEntries` that knows its pane, before the workspace-level entry
+    /// (which collapses all panes of a key into one) is updated.
+    func setPanelStatusEntry(_ entry: SidebarStatusEntry, panelId: UUID) {
+        guard panels[panelId] != nil else { return }
+        let current = panelStatusEntriesByPanelId[panelId]?[entry.key]
+        if let current,
+           current.value == entry.value,
+           current.icon == entry.icon,
+           current.color == entry.color {
+            return
+        }
+        panelStatusEntriesByPanelId[panelId, default: [:]][entry.key] = entry
+    }
+
+    /// Drops a pane's status for `key`; every pane's when `panelId` is nil.
+    @discardableResult
+    func clearPanelStatusEntry(key: String, panelId: UUID?) -> Bool {
+        var entries = panelStatusEntriesByPanelId
+        var didChange = false
+        let panelIds = panelId.map { [$0] } ?? Array(entries.keys)
+        for id in panelIds where entries[id]?.removeValue(forKey: key) != nil {
+            didChange = true
+            if entries[id]?.isEmpty == true { entries.removeValue(forKey: id) }
+        }
+        if didChange { panelStatusEntriesByPanelId = entries }
+        return didChange
+    }
+
+    func clearPanelStatusEntries(panelId: UUID) {
+        guard panelStatusEntriesByPanelId[panelId] != nil else { return }
+        panelStatusEntriesByPanelId.removeValue(forKey: panelId)
+    }
+
+    /// Tnux: what the sidebar pane rows and the Panes menu show for a pane.
+    /// One pane's state never leaks into another pane of the same workspace:
+    /// the per-pane status and lifecycle win, and the workspace-level entry is
+    /// only a fallback for agents that never name their pane.
+    func paneAgentStatus(forPanelId panelId: UUID) -> (status: PaneMenuEntry.Status, text: String?) {
+        let lifecycles = agentLifecycleStatesByPanelId[panelId] ?? [:]
+        let panelEntries = panelStatusEntriesByPanelId[panelId] ?? [:]
+        let panelValues = panelEntries.values.sorted { $0.timestamp > $1.timestamp }.map(\.value)
+        if lifecycles.values.contains(.needsInput) {
+            return (.needsInput, panelValues.first)
+        }
+        if !panelValues.isEmpty {
+            let status = PaneMenuEntry.status(from: panelValues, hasAgent: true)
+            // The turn ended but its lifecycle did not: a background task or a
+            // scheduled wakeup is still live.
+            if status == .idle, lifecycles.values.contains(.running) {
+                return (.background, nil)
+            }
+            return (status, panelValues.first)
+        }
+        if lifecycles.values.contains(.running) {
+            return (.running, nil)
+        }
+        if !lifecycles.isEmpty {
+            return (.idle, nil)
+        }
+        let runtime = agentRuntimeState(forPanelId: panelId)
+        let values = runtime.map { $0.statusEntries.values.map(\.value) } ?? []
+        let hasAgent = runtime.map { !$0.agentPIDs.isEmpty || !$0.agentPIDKeys.isEmpty } ?? false
+        return (PaneMenuEntry.status(from: values, hasAgent: hasAgent), values.first)
+    }
+
     func agentRuntimeState(forPanelId panelId: UUID) -> DetachedAgentRuntimeState? {
         let pidKeys = agentPIDKeysByPanelId[panelId] ?? []
 
@@ -47,17 +121,37 @@ extension Workspace {
                 agentPIDsForPanel[key] = pid
             }
             let statusKey = agentStatusKey(forAgentPIDKey: key)
-            if let statusEntry = statusEntries[statusKey] {
+            if let statusEntry = ownStatusEntry(statusKey: statusKey, panelId: panelId) {
                 statusEntriesForPanel[statusKey] = statusEntry
             }
         }
-        guard !statusEntriesForPanel.isEmpty || !agentPIDsForPanel.isEmpty || !pidKeys.isEmpty else { return nil }
+        let ownPanelStatusEntries = panelStatusEntriesByPanelId[panelId] ?? [:]
+        let lifecycles = agentLifecycleStatesByPanelId[panelId] ?? [:]
+        guard !statusEntriesForPanel.isEmpty || !agentPIDsForPanel.isEmpty || !pidKeys.isEmpty
+            || !ownPanelStatusEntries.isEmpty || !lifecycles.isEmpty else { return nil }
         return DetachedAgentRuntimeState(
             panelId: panelId,
             statusEntries: statusEntriesForPanel,
             agentPIDs: agentPIDsForPanel,
-            agentPIDKeys: pidKeys
+            agentPIDKeys: pidKeys,
+            panelStatusEntries: ownPanelStatusEntries,
+            lifecycles: lifecycles
         )
+    }
+
+    /// Tnux: the status a pane's agent reported for `statusKey`. The
+    /// workspace-level entry holds one value per key for the whole workspace,
+    /// written by whichever pane spoke last, so it only counts as this pane's
+    /// when no pane of the workspace reports that key per pane (an agent that
+    /// never names its pane). Otherwise a pane that owns the PID key but has
+    /// not reported yet (just moved in, or its hooks went elsewhere) would show
+    /// another pane's "Running".
+    private func ownStatusEntry(statusKey: String, panelId: UUID) -> SidebarStatusEntry? {
+        if let own = panelStatusEntriesByPanelId[panelId]?[statusKey] {
+            return own
+        }
+        let isTrackedPerPane = panelStatusEntriesByPanelId.values.contains { $0[statusKey] != nil }
+        return isTrackedPerPane ? nil : statusEntries[statusKey]
     }
 
     private func agentStatusKey(forAgentPIDKey key: String) -> String {
@@ -311,9 +405,21 @@ extension Workspace {
     ) -> Bool {
         let ownedPanelId = agentPIDPanelIdsByKey[key]
         if let panelId, let ownedPanelId, ownedPanelId != panelId {
-            return false
+            // Tnux: another pane of this workspace owns the shared key (one
+            // `claude_code` PID per workspace), but this pane's own agent
+            // ended: drop its lifecycle and status so it stops showing as
+            // running or needing input. The owner's runtime is left alone.
+            let statusKey = agentStatusKey(forAgentPIDKey: key)
+            var didClearPanel = clearAgentLifecycle(key: statusKey, panelId: panelId)
+            if clearStatus, clearPanelStatusEntry(key: statusKey, panelId: panelId) {
+                didClearPanel = true
+            }
+            return didClearPanel
         }
         let statusKeyToClear = clearStatus ? agentStatusKey(forAgentPIDKey: key) : nil
+        if let statusKeyToClear, let lifecyclePanelId = ownedPanelId ?? panelId {
+            clearPanelStatusEntry(key: statusKeyToClear, panelId: lifecyclePanelId)
+        }
 
         var didChange = false
         if agentPIDs.removeValue(forKey: key) != nil {
@@ -369,6 +475,12 @@ extension Workspace {
         guard let runtimeState else { return }
         for (statusKey, statusEntry) in runtimeState.statusEntries {
             statusEntries[statusKey] = statusEntry
+        }
+        for statusEntry in runtimeState.panelStatusEntries.values {
+            setPanelStatusEntry(statusEntry, panelId: runtimeState.panelId)
+        }
+        for (key, lifecycle) in runtimeState.lifecycles {
+            setAgentLifecycle(key: key, panelId: runtimeState.panelId, lifecycle: lifecycle)
         }
         var didAdoptAgentPID = false
         for (key, pid) in runtimeState.agentPIDs {
@@ -449,6 +561,7 @@ extension Workspace {
         manualUnreadMarkedAt.removeValue(forKey: panelId)
         panelShellActivityStates.removeValue(forKey: panelId)
         clearAgentLifecycleStates(panelId: panelId)
+        clearPanelStatusEntries(panelId: panelId)
         surfaceTTYNames.removeValue(forKey: panelId)
         discardRemotePTYSessionID(panelId: panelId)
         surfaceResumeBindingsByPanelId.removeValue(forKey: panelId)
@@ -588,7 +701,7 @@ extension Workspace {
 
 // MARK: - Focused-pane background
 
-/// Paints the focused pane's terminal background a tad darker than the theme
+/// Paints the focused pane's terminal background clearly darker than the theme
 /// background so the active pane reads as such without recoloring text. Done
 /// with a standard OSC 11 background change injected into the pane's parser,
 /// undone with OSC 111 when focus leaves. (A full identity-color background
@@ -596,10 +709,17 @@ extension Workspace {
 /// output read badly on pastel, so only the tab strip carries the color now.)
 enum PaneFocusColorScheme {
     /// How much darker the focused pane's background gets (0 = unchanged).
-    static let focusedDarkening: CGFloat = 0.12
+    static let focusedDarkening: CGFloat = 0.4
 
     static func hex(_ color: NSColor) -> String {
-        let rgb = color.colorSpace.colorSpaceModel == .rgb ? color : (color.usingColorSpace(.sRGB) ?? color)
+        // A catalog color (systemOrange, the stand-in before the theme loads)
+        // has no color space to read: reading it raises. Convert it first.
+        let rgb: NSColor
+        if color.type == .componentBased, color.colorSpace.colorSpaceModel == .rgb {
+            rgb = color
+        } else {
+            rgb = color.usingColorSpace(.sRGB) ?? .black
+        }
         return String(
             format: "%02X%02X%02X",
             Int((rgb.redComponent * 255).rounded()),
@@ -610,21 +730,53 @@ enum PaneFocusColorScheme {
 
     /// `base` scaled toward black by `focusedDarkening`.
     static func darkened(_ base: NSColor) -> NSColor {
-        let rgb = base.colorSpace.colorSpaceModel == .rgb ? base : (base.usingColorSpace(.sRGB) ?? base)
-        let factor = 1 - focusedDarkening
-        return NSColor(
-            calibratedRed: rgb.redComponent * factor,
-            green: rgb.greenComponent * factor,
-            blue: rgb.blueComponent * factor,
-            alpha: 1
-        )
+        darkened(base, by: focusedDarkening)
+    }
+
+    /// How much darker than the sidebar (the theme background) every
+    /// sidebar card is: a quiet panel, far lighter than the focused pane.
+    static let cardDarkening: CGFloat = 0.12
+
+    /// Every sidebar card's fill, the selected workspace's included.
+    static func cardBackground(themeBackground: NSColor) -> NSColor {
+        darkened(themeBackground, by: cardDarkening)
+    }
+
+    /// Scales the channels and keeps `base`'s own RGB color space: a value
+    /// read in one space and rebuilt in another drifts lighter on dark tones,
+    /// so the sidebar card would no longer sit between the two panes.
+    /// A catalog color (the stand-in before the theme loads) is converted
+    /// first; reading its color space directly would raise.
+    private static func darkened(_ base: NSColor, by amount: CGFloat) -> NSColor {
+        let rgb: NSColor
+        if base.type == .componentBased, base.colorSpace.colorSpaceModel == .rgb {
+            rgb = base
+        } else if let converted = base.usingColorSpace(.sRGB) {
+            rgb = converted
+        } else {
+            return base
+        }
+        let factor = 1 - amount
+        let components: [CGFloat] = [
+            rgb.redComponent * factor,
+            rgb.greenComponent * factor,
+            rgb.blueComponent * factor,
+            1,
+        ]
+        return NSColor(colorSpace: rgb.colorSpace, components: components, count: components.count)
     }
 
     private static func osc(_ body: String) -> String { "\u{1B}]\(body)\u{07}" }
 
     /// Sequence that sets the terminal background to the darkened theme color.
-    static func activationSequence(themeBackground: NSColor) -> Data {
-        Data(osc("11;#\(hex(darkened(themeBackground)))").utf8)
+    static func activationSequence(themeBackground: NSColor, defaults: UserDefaults = .standard) -> Data {
+        Data(osc("11;#\(hex(focusedBackground(themeBackground: themeBackground, defaults: defaults)))").utf8)
+    }
+
+    /// The focused pane's background: the one picked in Settings > Tnux
+    /// Colors, or the theme background darkened.
+    static func focusedBackground(themeBackground: NSColor, defaults: UserDefaults = .standard) -> NSColor {
+        TnuxPalette.picked(.activePaneBackground, defaults: defaults) ?? darkened(themeBackground)
     }
 
     /// Sequence that restores the terminal's configured background.
@@ -665,13 +817,60 @@ extension Workspace {
         guard let terminalPanel = terminalPanel(for: panelId), !isRemoteTerminalSurface(panelId) else { return }
         if active {
             paneFocusSchemeActivePanelIds.insert(panelId)
+            // Colors are minted in request order and not saved, so this early
+            // request for the focused panes is what fixes everyone's color at
+            // launch; dropping it reshuffled every pane's color.
+            _ = paneIdentityColor(forPanelId: panelId)
             terminalPanel.surface.processRemoteOutput(
                 PaneFocusColorScheme.activationSequence(themeBackground: GhosttyApp.shared.defaultBackgroundColor)
             )
+            if terminalPanel.surface.surface == nil {
+                resendPaneFocusSchemeWhenReady(panelId: panelId, surface: terminalPanel.surface)
+            }
         } else {
             paneFocusSchemeActivePanelIds.remove(panelId)
+            cancelPaneFocusSchemeResend(panelId: panelId)
             terminalPanel.surface.processRemoteOutput(PaneFocusColorScheme.deactivationSequence)
         }
+    }
+
+    /// Sends the focused look again to every focused pane (a Tnux color or
+    /// the pane background changed).
+    func reapplyPaneFocusScheme() {
+        for panelId in paneFocusSchemeActivePanelIds {
+            guard let terminalPanel = terminalPanel(for: panelId) else { continue }
+            terminalPanel.surface.processRemoteOutput(
+                PaneFocusColorScheme.activationSequence(themeBackground: GhosttyApp.shared.defaultBackgroundColor)
+            )
+        }
+    }
+
+    /// The pane focused at launch is darkened before its terminal exists; the
+    /// buffered sequence can reach the terminal before the app listens for its
+    /// color change, and the pane stayed light until focus moved. Send it
+    /// again once the terminal is ready.
+    private func resendPaneFocusSchemeWhenReady(panelId: UUID, surface: TerminalSurface) {
+        cancelPaneFocusSchemeResend(panelId: panelId)
+        paneFocusSchemeReadyObservers[panelId] = NotificationCenter.default.addObserver(
+            forName: .terminalSurfaceDidBecomeReady,
+            object: surface,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.cancelPaneFocusSchemeResend(panelId: panelId)
+                guard self.paneFocusSchemeActivePanelIds.contains(panelId),
+                      let terminalPanel = self.terminalPanel(for: panelId) else { return }
+                terminalPanel.surface.processRemoteOutput(
+                    PaneFocusColorScheme.activationSequence(themeBackground: GhosttyApp.shared.defaultBackgroundColor)
+                )
+            }
+        }
+    }
+
+    private func cancelPaneFocusSchemeResend(panelId: UUID) {
+        guard let observer = paneFocusSchemeReadyObservers.removeValue(forKey: panelId) else { return }
+        NotificationCenter.default.removeObserver(observer)
     }
 }
 

@@ -1,5 +1,6 @@
 extension AppDelegate {
     func performEqualizeSplitsShortcut() {
+        if tabManager?.refusesLayoutCommandWhileShowingActivePanes() == true { return }
         guard let tabManager, let workspace = tabManager.selectedWorkspace else {
 #if DEBUG
             cmuxDebugLog("shortcut.action name=equalizeSplits result=noWorkspace")

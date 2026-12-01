@@ -1698,6 +1698,8 @@ struct ContentView: View {
         )
         .frame(width: sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .topLeading)
+        // Settings > Tnux Colors > Sidebar Background, when picked.
+        .background { TnuxSidebarBackground() }
     }
 
     /// Native titlebar inset reported by AppKit. Standard mode follows cmux's visual chrome;
@@ -1771,7 +1773,13 @@ struct ContentView: View {
 
     private func terminalContent(appearance: WindowAppearanceSnapshot) -> some View {
         let mountedWorkspaceIdSet = Set(mountedWorkspaceIds)
-        let mountedWorkspaces = tabManager.tabs.filter { mountedWorkspaceIdSet.contains($0.id) }
+        // ACTIVE borrows the panes' views, so the workspaces that lend them are
+        // off the tree until it closes; only background loads stay mounted.
+        let isShowingActivePanes = tabManager.isShowingActivePanes
+        let mountedWorkspaces = tabManager.tabs.filter {
+            mountedWorkspaceIdSet.contains($0.id)
+                && (!isShowingActivePanes || isBackgroundLoadOutsideActivePanes($0))
+        }
         let selectedWorkspaceId = tabManager.selectedTabId
         let retiringWorkspaceId = self.retiringWorkspaceId
 
@@ -1812,6 +1820,15 @@ struct ContentView: View {
                     .allowsHitTesting(isSelectedWorkspace)
                     .accessibilityHidden(!presentation.isRenderedVisible)
                     .zIndex(isSelectedWorkspace ? 2 : (isRetiringWorkspace ? 1 : 0))
+                }
+                if isShowingActivePanes {
+                    ActivePanesView(
+                        model: tabManager.activePanes,
+                        tabManager: tabManager,
+                        windowAppearance: appearance,
+                        rightSidebarOwnsInputFocus: fileExplorerState.rightSidebarOwnsInputFocus
+                    )
+                    .zIndex(3)
                 }
             }
             .opacity(sidebarSelectionState.selection == .tabs ? 1 : 0)
@@ -2622,6 +2639,10 @@ struct ContentView: View {
             updateTitlebarText()
         })
 
+        view = AnyView(view.onChange(of: tabManager.isShowingActivePanes) { _, _ in
+            reconcileMountedWorkspaceIds()
+        })
+
         view = AnyView(view.onChange(of: showModifierHoldHints) { _, _ in
             AppDelegate.shared?.syncBonsplitTabShortcutHintEligibility(in: observedWindow)
         })
@@ -3244,6 +3265,13 @@ struct ContentView: View {
         installFileDropOverlayWhenReady(on: window, tabManager: tabManager)
     }
 
+    private func isBackgroundLoadOutsideActivePanes(_ workspace: Workspace) -> Bool {
+        workspace.id != tabManager.selectedTabId
+            && workspace.activeTilePanelIds?.isEmpty != false
+            && (tabManager.mountedBackgroundWorkspaceLoadIds.contains(workspace.id)
+                || tabManager.debugPinnedWorkspaceLoadIds.contains(workspace.id))
+    }
+
     private func reconcileMountedWorkspaceIds(tabs: [Workspace]? = nil, selectedId: UUID? = nil) {
         let currentTabs = tabs ?? tabManager.tabs
         let orderedTabIds = currentTabs.map { $0.id }
@@ -3271,8 +3299,11 @@ struct ContentView: View {
         let removedIds = previousMountedIds.filter { !mountedWorkspaceIds.contains($0) }
         let mountedIdSet = Set(mountedWorkspaceIds)
         for workspace in currentTabs {
+            // While ACTIVE is open its tiles decide, not the mounted workspace.
             workspace.setPortalRenderingEnabled(
-                mountedIdSet.contains(workspace.id),
+                tabManager.isShowingActivePanes
+                    ? workspace.activeTilePanelIds?.isEmpty == false
+                    : mountedIdSet.contains(workspace.id),
                 reason: "workspaceMount"
             )
         }
@@ -3393,7 +3424,9 @@ struct ContentView: View {
         // the workspace — but dismantleNSView intentionally doesn't hide portal views
         // during transient rebuilds. Disabling here also cancels stale layout follow-up
         // loops that could re-show an old terminal above the newly selected workspace.
-        if let retiring, let workspace = tabManager.tabs.first(where: { $0.id == retiring }) {
+        // In ACTIVE the workspace you left may still have tiles on screen.
+        if let retiring, let workspace = tabManager.tabs.first(where: { $0.id == retiring }),
+           workspace.activeTilePanelIds?.isEmpty != false {
             workspace.setPortalRenderingEnabled(false, reason: "workspaceHandoff")
         }
 
@@ -5493,6 +5526,12 @@ struct ContentView: View {
     ) {
         DispatchQueue.main.async {
             _ = AppDelegate.shared?.focusMainWindow(windowId: windowId)
+            // A zoomed (Cmd+Shift+Enter) workspace would keep showing its
+            // zoomed pane; leave zoom so the searched pane is the one shown.
+            if let workspace = tabManager.tabs.first(where: { $0.id == workspaceId }) {
+                let targetPanelId = tabManager.panelId(forSurfaceOrPanelId: panelId, in: workspace) ?? panelId
+                workspace.exitSplitZoomIfHiding(panelId: targetPanelId)
+            }
             tabManager.focusTab(
                 workspaceId,
                 surfaceId: panelId,
@@ -7495,6 +7534,24 @@ struct ContentView: View {
                 when: { _ in true }
             )
         )
+        contributions.append(
+            CommandPaletteCommandContribution(
+                commandId: "palette.sidebar.markAllPanesRead",
+                title: constant(SidebarPanesStrings.markAllRead),
+                subtitle: constant(String(localized: "menu.panes.title", defaultValue: "Panes")),
+                keywords: ["sidebar", "unread", "read", "done", "finished", "panes", "clear"],
+                when: { _ in !PaneUnreadTracker.shared.unreadPanelIds.isEmpty }
+            )
+        )
+        contributions.append(
+            CommandPaletteCommandContribution(
+                commandId: "palette.sidebar.toggleActivePanes",
+                title: { _ in tabManager.isShowingActivePanes ? ActivePanesStrings.close : ActivePanesStrings.open },
+                subtitle: constant(String(localized: "menu.panes.title", defaultValue: "Panes")),
+                keywords: ["active", "running", "unread", "needs", "input", "notifications", "center", "grid", "panes"],
+                when: { _ in true }
+            )
+        )
         for rows in 2...3 {
             contributions.append(
                 CommandPaletteCommandContribution(
@@ -8235,6 +8292,13 @@ struct ContentView: View {
         registry.register(commandId: "palette.sidebar.toggleSort") {
             let preferences = SidebarPanesPreferences.shared
             preferences.sort = preferences.sort == .lastPrompted ? .layout : .lastPrompted
+        }
+        registry.register(commandId: "palette.sidebar.markAllPanesRead") {
+            PaneUnreadTracker.shared.markAllRead()
+        }
+        registry.register(commandId: "palette.sidebar.toggleActivePanes") {
+            sidebarSelectionState.selection = .tabs
+            tabManager.activePanes.toggle()
         }
         for rows in 2...3 {
             registry.register(commandId: "palette.arrangePanes.rows.\(rows)") {
@@ -10171,6 +10235,9 @@ struct VerticalTabsSidebar: View {
     // rebuilt on focus/title/status changes and once a minute for the gauges.
     @StateObject private var panesModel = SidebarPanesModel()
     @ObservedObject private var panesPreferences = SidebarPanesPreferences.shared
+    // Settings > Tnux Colors, resolved against the terminal theme. Rows get
+    // the values (snapshot boundary rule).
+    @ObservedObject private var tnuxColors = TnuxColorsObserver.shared
     @State var dragState = SidebarDragState()
     // Bonsplit tab drags arrive through AppKit pasteboard callbacks, not
     // `SidebarDragState`, so they need a separate transient collection flag.
@@ -10216,6 +10283,7 @@ struct VerticalTabsSidebar: View {
 #if DEBUG
     @Environment(\.minimalModeInvalidationProbe) private var minimalModeInvalidationProbe
 #endif
+    @Environment(\.colorScheme) private var sidebarColorScheme
 
     // The provider to actually render. Built-in views are always honored; only
     // the hosted-extension selection falls back to the default workspaces
@@ -12077,20 +12145,43 @@ struct VerticalTabsSidebar: View {
         // read them, never this sidebar body. See SidebarDragState and
         // https://github.com/manaflow-ai/cmux/issues/2586.
         LazyVStack(spacing: tabRowSpacing) {
-            // Panes that need you, and panes at work, above everything.
-            SidebarPaneSectionView(
-                title: SidebarPanesStrings.needsInput,
-                rows: panesSnapshot.needsInput,
+            // ACTIVE: the panes that need you, are unread, running or busy in
+            // the background, as one card above the workspaces. Its header
+            // opens them as one temporary grid of live panes.
+            SidebarActivePanesCard(
+                state: SidebarActivePanesCard.Model(
+                    needsInput: panesSnapshot.needsInput,
+                    unread: panesSnapshot.unread,
+                    running: panesSnapshot.running,
+                    background: panesSnapshot.background,
+                    isOn: tabManager.isShowingActivePanes,
+                    isCollapsed: panesPreferences.activeCollapsed,
+                    cardFill: tabManager.isShowingActivePanes
+                        ? tnuxColors.palette.selectedWorkspaceCard
+                        : tnuxColors.palette.workspaceCard,
+                    rowColors: paneRowColors,
+                    titleColor: tnuxColors.palette.workspaceTitle,
+                    now: panesSnapshot.builtAt
+                ),
                 fontScale: paneFontScale,
-                now: panesSnapshot.builtAt,
-                actions: paneRowActions
+                actions: SidebarActivePanesCard.Actions(
+                    toggleGrid: toggleActivePanes,
+                    toggleCollapsed: { SidebarPanesPreferences.shared.activeCollapsed.toggle() },
+                    rows: activeCardRowActions
+                )
             )
-            SidebarPaneSectionView(
-                title: SidebarPanesStrings.running,
-                rows: panesSnapshot.running,
+            .equatable()
+            // Workspace list title with Expand all / Collapse all, View all
+            // and Sort, always visible above the list.
+            SidebarWorkspacesHeader(
+                state: SidebarWorkspacesHeader.Model(
+                    allExpanded: panesPreferences.allExpanded(panesSnapshot.workspaceIds),
+                    anyExpanded: panesSnapshot.workspaceIds.contains { panesPreferences.isExpanded($0) },
+                    viewAll: panesPreferences.viewAll,
+                    sortsByLastPrompted: panesPreferences.sort == .lastPrompted
+                ),
                 fontScale: paneFontScale,
-                now: panesSnapshot.builtAt,
-                actions: paneRowActions
+                actions: workspacesHeaderActions
             )
             if panesPreferences.viewAll {
                 // Flat list of every pane, workspace name in muted text.
@@ -12100,7 +12191,8 @@ struct VerticalTabsSidebar: View {
                         showsWorkspace: true,
                         fontScale: paneFontScale,
                         now: panesSnapshot.builtAt,
-                        actions: paneRowActions
+                        actions: paneRowActions,
+                        colors: paneRowColors
                     )
                     .equatable()
                     .padding(.horizontal, SidebarWorkspaceListMetrics.rowOuterHorizontalPadding)
@@ -12592,6 +12684,32 @@ struct VerticalTabsSidebar: View {
                 lastSidebarSelectionIndex = nil
             }
         }
+        // Tnux workspace card: the compact header (title, pane toggle) and
+        // the pane rows below it, all of them when expanded, or an Arc-style
+        // peek of the focused pane when this is the selected workspace and
+        // it is collapsed.
+        let panesSnapshot = panesModel.snapshot
+        let isExpanded = panesPreferences.isExpanded(tab.id)
+        let workspacePaneRows = panesSnapshot.rowsByWorkspace[tab.id] ?? []
+        let isSelectedWorkspace = tab.id == tabManager.selectedTabId
+        // While the ACTIVE grid is open it is the selected card instead.
+        let isSelectedCard = isSelectedWorkspace && !tabManager.isShowingActivePanes
+        let rowsBelow: [SidebarPaneRow] = isExpanded
+            ? panesSnapshot.rows(for: tab.id, sort: panesPreferences.sort)
+            : (isSelectedWorkspace ? panesSnapshot.focusedRowByWorkspace[tab.id].map { [$0] } ?? [] : [])
+        let paneListAccessory: SidebarWorkspacePaneListAccessory? = workspacePaneRows.isEmpty ? nil : SidebarWorkspacePaneListAccessory(
+            isExpanded: isExpanded,
+            paneCount: workspacePaneRows.count,
+            hasNeedsInput: workspacePaneRows.contains { $0.status == .needsInput },
+            hasRunning: workspacePaneRows.contains { $0.status == .running },
+            hasUnread: workspacePaneRows.contains(where: \.showsAsUnread),
+            showsRowsBelow: !rowsBelow.isEmpty,
+            titleColor: tnuxColors.palette.workspaceTitle,
+            status: tnuxColors.palette.status
+        )
+        let indent: CGFloat = tab.groupId != nil ? SidebarWorkspaceGroupingMetrics.memberIndent : 0
+        let paneFontScale = renderContext.tabItemSettings.sidebarFontScale
+
         let row = TabItemView(
             tabManager: tabManager,
             notificationStore: notificationStore,
@@ -12628,53 +12746,93 @@ struct VerticalTabsSidebar: View {
             workspaceGroupMenuSnapshot: renderContext.workspaceGroupMenuSnapshot,
             settings: renderContext.tabItemSettings,
             onContextMenuAppear: onContextMenuAppear,
-            onContextMenuDisappear: onContextMenuDisappear
+            onContextMenuDisappear: onContextMenuDisappear,
+            paneList: paneListAccessory,
+            togglePaneList: { [panesPreferences, tabId = tab.id] in panesPreferences.toggle(tabId) }
         )
         .equatable()
         .id(tab.id)
         .accessibilityIdentifier("sidebarWorkspace.\(tab.id.uuidString)")
 
-        // Pane rows beneath the workspace: all of them when expanded, or an
-        // Arc-style peek of the focused pane when this is the selected
-        // workspace and it is collapsed.
-        let panesSnapshot = panesModel.snapshot
-        let isExpanded = panesPreferences.isExpanded(tab.id)
-        let paneCount = panesSnapshot.rowsByWorkspace[tab.id]?.count ?? 0
-        let rowsBelow: [SidebarPaneRow] = isExpanded
-            ? panesSnapshot.rows(for: tab.id, sort: panesPreferences.sort)
-            : (tab.id == tabManager.selectedTabId ? panesSnapshot.focusedRowByWorkspace[tab.id].map { [$0] } ?? [] : [])
-        let indent: CGFloat = tab.groupId != nil ? SidebarWorkspaceGroupingMetrics.memberIndent : 0
-        let paneFontScale = renderContext.tabItemSettings.sidebarFontScale
 
-        VStack(alignment: .leading, spacing: 1) {
+        SidebarWorkspaceCard(
+            fill: isSelectedCard ? tnuxColors.palette.selectedWorkspaceCard : tnuxColors.palette.workspaceCard
+        ) {
             row
                 .sidebarWorkspaceFrameAnchor(id: tab.id, isEnabled: shouldCollectWorkspaceDropTargets)
-                .padding(.leading, indent)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .overlay(alignment: .leading) {
-                    SidebarWorkspaceChevron(isExpanded: isExpanded, paneCount: paneCount) {
-                        panesPreferences.toggle(tab.id)
-                    }
-                    .padding(.leading, indent + 1)
-                }
-            SidebarWorkspacePaneRows(
-                rows: rowsBelow,
-                indent: indent,
-                fontScale: paneFontScale,
-                now: panesSnapshot.builtAt,
-                actions: paneRowActions
-            )
+        } rows: {
+            if !rowsBelow.isEmpty {
+                SidebarWorkspacePaneRows(
+                    rows: rowsBelow,
+                    fontScale: paneFontScale,
+                    now: panesSnapshot.builtAt,
+                    actions: paneRowActions,
+                    colors: paneRowColors
+                )
+                .padding(.horizontal, SidebarWorkspaceListMetrics.rowOuterHorizontalPadding)
+            }
         }
+        .padding(.leading, indent)
+        .padding(.bottom, SidebarPaneMetrics.cardSpacing)
     }
 
-    /// Clicking a pane row focuses that pane (window, workspace, pane; zoom follows).
-    private var paneRowActions: SidebarPaneRowActions {
-        SidebarPaneRowActions(select: { row in
-            if AppDelegate.shared?.focusPane(panelId: row.id, workspaceId: row.workspaceId) != true {
-                NSSound.beep()
+    private var workspacesHeaderActions: SidebarWorkspacesHeader.Actions {
+        SidebarWorkspacesHeader.Actions(
+            expandAll: { SidebarPanesPreferences.shared.expandAll(tabManager.tabs.map(\.id)) },
+            collapseAll: { SidebarPanesPreferences.shared.collapseAll() },
+            toggleViewAll: { SidebarPanesPreferences.shared.viewAll.toggle() },
+            toggleSort: {
+                let preferences = SidebarPanesPreferences.shared
+                preferences.sort = preferences.sort == .lastPrompted ? .layout : .lastPrompted
             }
-        })
+        )
+    }
+
+    private func toggleActivePanes() {
+        selection = .tabs
+        tabManager.activePanes.toggle()
+    }
+
+    /// Pane rows' focused fill (the focused pane's own background unless
+    /// one is picked), title and status colors.
+    private var paneRowColors: SidebarPaneRowColors {
+        let palette = tnuxColors.palette
+        return SidebarPaneRowColors(focusedFill: palette.focusedPaneRow, title: palette.paneTitle, status: palette.status)
+    }
+
+    /// Clicking a pane row focuses that pane (window, workspace, pane; zoom
+    /// follows). While the ACTIVE grid is open, a pane that is one of its
+    /// tiles is focused right there instead.
+    private var paneRowActions: SidebarPaneRowActions {
+        SidebarPaneRowActions(
+            select: { [tabManager] row in
+                let activePanes = tabManager.activePanes
+                if activePanes.showsTile(row.id) {
+                    activePanes.focusTile(row.id)
+                    return
+                }
+                if AppDelegate.shared?.focusPane(panelId: row.id, workspaceId: row.workspaceId) != true {
+                    NSSound.beep()
+                }
+            },
+            markRead: { row in PaneUnreadTracker.shared.markRead(row.id) }
+        )
+    }
+
+    /// Clicking a row of the Active card opens the ACTIVE grid with you in
+    /// that pane's tile; its home workspace stays where it is.
+    private var activeCardRowActions: SidebarPaneRowActions {
+        SidebarPaneRowActions(
+            select: { [tabManager] row in
+                if tabManager.activePanes.presentFocusing(row.id) { return }
+                if AppDelegate.shared?.focusPane(panelId: row.id, workspaceId: row.workspaceId) != true {
+                    NSSound.beep()
+                }
+            },
+            markRead: { row in PaneUnreadTracker.shared.markRead(row.id) }
+        )
     }
 
     private func debugShortSidebarTabId(_ id: UUID?) -> String {
@@ -12923,12 +13081,10 @@ private struct SidebarFooterButtons: View {
     let onSendFeedback: () -> Void
     @State private var extensionBrowserAnchorView: NSView?
     @LiveSetting(\.betaFeatures.extensions) private var extensionsExperimentalEnabled
-    @EnvironmentObject private var tabManager: TabManager
 
     var body: some View {
         HStack(spacing: 4) {
             SidebarHelpMenuButton(onSendFeedback: onSendFeedback)
-            SidebarPanesControls(preferences: SidebarPanesPreferences.shared, workspaceIds: tabManager.tabs.map(\.id))
             // The puzzle button opens the extensions browser; it only shows
             // while the experimental Extensions feature is enabled.
             if extensionsExperimentalEnabled {
@@ -13499,7 +13655,8 @@ struct TabItemView: View, Equatable {
         lhs.topDropIndicatorVisible == rhs.topDropIndicatorVisible &&
         lhs.bottomDropIndicatorVisible == rhs.bottomDropIndicatorVisible &&
         lhs.isBonsplitWorkspaceDropActive == rhs.isBonsplitWorkspaceDropActive &&
-        lhs.settings == rhs.settings
+        lhs.settings == rhs.settings &&
+        lhs.paneList == rhs.paneList
     }
 
     // Use plain references instead of @EnvironmentObject to avoid subscribing
@@ -13558,6 +13715,12 @@ struct TabItemView: View, Equatable {
     /// behind the open context menu.
     let onContextMenuAppear: () -> Void
     let onContextMenuDisappear: () -> Void
+    /// Tnux: when set, the row is the compact header of a workspace card
+    /// whose pane rows sit below it. Only the title shows, with the pane
+    /// list toggle at the trailing edge; notification text, status, path
+    /// and the other details are dropped since the pane rows carry them.
+    var paneList: SidebarWorkspacePaneListAccessory? = nil
+    var togglePaneList: () -> Void = {}
     @State private var workspaceSnapshotStorage: SidebarWorkspaceSnapshotBuilder.Snapshot?
     // Row-local selection projection: selectedTabId changes update only rows whose boolean flips.
     @State private var observedIsActive: Bool?
@@ -13695,6 +13858,8 @@ struct TabItemView: View, Equatable {
     }
 
     private var activeBorderLineWidth: CGFloat {
+        // Tnux card headers: cards have no outline, the header neither.
+        if paneList != nil { return 0 }
         switch activeTabIndicatorStyle {
         case .leftRail:
             return 0
@@ -13714,11 +13879,14 @@ struct TabItemView: View, Equatable {
     }
 
     private var usesInvertedActiveForeground: Bool {
-        isActive
+        // Tnux cards: the selected workspace's card looks like the others.
+        if paneList != nil { return false }
+        return isActive
     }
 
     private var activePrimaryTextColor: Color {
-        usesInvertedActiveForeground
+        if let picked = paneList?.titleColor { return Color(nsColor: picked) }
+        return usesInvertedActiveForeground
             ? Color(nsColor: selectedWorkspaceForegroundNSColor(opacity: 1.0))
             : .primary
     }
@@ -13919,6 +14087,7 @@ struct TabItemView: View, Equatable {
             maxDisplayedCharacters: Self.maxDisplayedTitleCharacters
         )
         let scaledUnreadBadgeSize = 16 * fontScale
+        let isCompactHeader = paneList != nil
         // Identity dot: the workspace's color, matching its selected highlight.
         let workspaceDotColor: Color? = workspaceSnapshot.customColorHex.flatMap { hex -> Color? in
             WorkspaceTabColorSettings.displayNSColor(hex: hex, colorScheme: colorScheme, forceBright: true)
@@ -13936,7 +14105,7 @@ struct TabItemView: View, Equatable {
                 if let workspaceDotColor {
                     WorkspaceColorDot(color: workspaceDotColor, size: workspaceDotSize)
                 }
-                if unreadCount > 0 {
+                if unreadCount > 0, !isCompactHeader {
                     ZStack {
                         Circle()
                             .fill(activeUnreadBadgeFillColor)
@@ -13990,6 +14159,16 @@ struct TabItemView: View, Equatable {
                         .accessibilityLabel(cameraInUseTooltip)
                 }
 
+                if let paneList, !paneList.isExpanded, paneList.hasNeedsInput || paneList.hasRunning || paneList.hasUnread {
+                    SidebarPaneStatusPrefix(
+                        hasNeedsInput: paneList.hasNeedsInput,
+                        hasRunning: paneList.hasRunning,
+                        hasUnread: paneList.hasUnread,
+                        pointSize: scaledFontSize(10),
+                        status: paneList.status
+                    )
+                }
+
                 Text(displayedTitle)
                     .font(magnifiedFont(scaledFontSize(12.5), weight: titleFontWeight))
                     .foregroundColor(activePrimaryTextColor)
@@ -13999,12 +14178,24 @@ struct TabItemView: View, Equatable {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(1)
 
+                if let paneList {
+                    SidebarWorkspacePaneListToggle(
+                        accessory: paneList,
+                        color: activeSecondaryColor(0.75),
+                        countFont: magnifiedFont(scaledFontSize(10.5)),
+                        symbolPointSize: scaledFontSize(9),
+                        toggle: togglePaneList
+                    )
+                }
+
                 // The close button is a sibling that always reserves its width
                 // when the workspace is closable, so the title wraps/truncates
                 // before this corner instead of flowing under the hover x. Its
                 // visibility toggles via opacity so hover never re-lays-out the
                 // row. (Matches the group-header plus-button pattern.)
-                if canCloseWorkspace {
+                // Tnux card headers have no hover close button: close from the
+                // context menu or with a middle click.
+                if canCloseWorkspace, !isCompactHeader {
                     Button(action: {
                         #if DEBUG
                         cmuxDebugLog("sidebar.close workspace=\(tab.id.uuidString.prefix(5)) method=button")
@@ -14024,6 +14215,7 @@ struct TabItemView: View, Equatable {
                 }
             }
 
+            if !isCompactHeader {
             if let description = workspaceSnapshot.customDescription {
                 SidebarWorkspaceDescriptionText(
                     markdown: description,
@@ -14253,6 +14445,7 @@ struct TabItemView: View, Equatable {
                 .foregroundColor(activeSecondaryColor(0.75))
                 .lineLimit(1)
             }
+            }
         }
         // No implicit .animation(value:) on agent-mutable fields: animating a
         // row-height change interpolates the LazyVStack's measured height over
@@ -14263,10 +14456,10 @@ struct TabItemView: View, Equatable {
         .padding(.horizontal, SidebarWorkspaceListMetrics.rowContentHorizontalPadding)
         .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 6)
+            headerBackgroundShape
                 .fill(backgroundColor)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 6)
+                    headerBackgroundShape
                         .strokeBorder(activeBorderColor, lineWidth: activeBorderLineWidth)
                 }
                 .overlay(alignment: .leading) {
@@ -14750,7 +14943,23 @@ struct TabItemView: View, Equatable {
         }
     }
 
+    /// Rounded all round, or only on top when this is a Tnux card header
+    /// with pane rows below it, so the header and the rows read as one card.
+    private var headerBackgroundShape: UnevenRoundedRectangle {
+        let top = paneList == nil ? 6 : SidebarPaneMetrics.cardCornerRadius
+        let bottom = paneList?.showsRowsBelow == true ? 0 : top
+        return UnevenRoundedRectangle(
+            topLeadingRadius: top,
+            bottomLeadingRadius: bottom,
+            bottomTrailingRadius: bottom,
+            topTrailingRadius: top,
+            style: .continuous
+        )
+    }
+
     private var backgroundColor: Color {
+        // Tnux cards: the card around the header carries the fill.
+        if paneList != nil { return .clear }
         let style = sidebarWorkspaceRowBackgroundStyle(
             activeTabIndicatorStyle: activeTabIndicatorStyle,
             isActive: isActive,
@@ -14759,7 +14968,10 @@ struct TabItemView: View, Equatable {
             colorScheme: colorScheme,
             sidebarSelectionColorHex: sidebarSelectionColorHex
         )
-        guard let color = style.color else { return .clear }
+        guard let color = style.color else {
+            // Tnux: inactive card headers are transparent.
+            return .clear
+        }
         return Color(nsColor: color).opacity(style.opacity)
     }
 

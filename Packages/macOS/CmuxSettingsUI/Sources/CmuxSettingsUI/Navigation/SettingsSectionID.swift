@@ -28,6 +28,8 @@ public enum SettingsSectionID: String, CaseIterable, Identifiable, Sendable, Has
     case globalHotkey
     case keyboardShortcuts
     case workspaceColors
+    /// Tnux's own colors: panes, dividers, sidebar, statuses.
+    case tnuxColors
     case settingsJSON
     case reset
 
@@ -51,6 +53,7 @@ public enum SettingsSectionID: String, CaseIterable, Identifiable, Sendable, Has
         case .globalHotkey: return "Global Hotkey"
         case .keyboardShortcuts: return "Keyboard Shortcuts"
         case .workspaceColors: return "Workspace Colors"
+        case .tnuxColors: return String(localized: "settings.section.tnuxColors", defaultValue: "Tnux Colors")
         case .settingsJSON: return "cmux.json"
         case .reset: return "Reset"
         }
@@ -74,6 +77,7 @@ public enum SettingsSectionID: String, CaseIterable, Identifiable, Sendable, Has
         case .globalHotkey: return "keyboard.badge.ellipsis"
         case .keyboardShortcuts: return "keyboard"
         case .workspaceColors: return "paintpalette"
+        case .tnuxColors: return "paintbrush"
         case .settingsJSON: return "doc.text"
         case .reset: return "arrow.counterclockwise"
         }
@@ -99,6 +103,7 @@ public enum SettingsSectionID: String, CaseIterable, Identifiable, Sendable, Has
         case .globalHotkey: return "system wide shortcut"
         case .keyboardShortcuts: return "keybindings commands chords"
         case .workspaceColors: return "palette tabs indicator"
+        case .tnuxColors: return "tnux colors theme pane background divider stroke focused active sidebar workspace title running needs input unread background"
         case .settingsJSON: return "config file preferences editor schema jsonc reload"
         case .reset: return "defaults reset"
         }

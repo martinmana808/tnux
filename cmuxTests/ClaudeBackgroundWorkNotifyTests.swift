@@ -76,10 +76,12 @@ struct ClaudeBackgroundWorkNotifyTests {
             "Stop with a running background task must tag the done-ping pending; saw \(snapshot)"
         )
         #expect(cached == true)
-        // Sidebar pill must not say "Idle" while background work is live.
-        #expect(statusLine(snapshot, value: "Running") != nil,
-                "Pending stop must show a Running pill, not Idle; saw \(snapshot)")
-        #expect(statusLine(snapshot, value: "Idle") == nil)
+        // The turn ended: the sidebar shows Idle even while background work
+        // is live (a dev server can outlive the turn forever), so the pane
+        // leaves the Running section.
+        #expect(statusLine(snapshot, value: "Idle") != nil,
+                "Pending stop must show the Idle pill; saw \(snapshot)")
+        #expect(statusLine(snapshot, value: "Running") == nil)
         // And the hibernation lifecycle must stay non-idle so the planner can't
         // SIGTERM the live background task.
         #expect(lifecycleLine(snapshot, value: "running") != nil,
@@ -228,7 +230,7 @@ struct ClaudeBackgroundWorkNotifyTests {
         #expect(notifyLine(snapshot, containing: "c=idle-reminder;p=1") != nil,
                 "idle_prompt after a pending stop must inherit pending=1; saw \(snapshot)")
         // A pending idle reminder must not flip the pane to "Needs input": the
-        // banner is suppressed app-side and the pane is still Running.
+        // banner is suppressed app-side while the background work drains.
         #expect(statusLine(snapshot, value: "Needs input") == nil,
                 "Pending idle_prompt must not set a Needs input pill; saw \(snapshot)")
     }
@@ -272,8 +274,11 @@ struct ClaudeBackgroundWorkNotifyTests {
         let snapshot = context.state.snapshot()
         #expect(notifyLine(snapshot, containing: "c=idle-reminder;p=0") != nil,
                 "idle_prompt after an idle stop must tag pending=0; saw \(snapshot)")
-        // With no pending work this is a real waiting state, so the pill flips.
-        #expect(statusLine(snapshot, value: "Needs input") != nil,
-                "Idle idle_prompt must still set the Needs input pill; saw \(snapshot)")
+        // The idle nag is not a question: the finished turn stays Idle (the
+        // sidebar shows it as Unread until read), never Needs input.
+        #expect(statusLine(snapshot, value: "Needs input") == nil,
+                "idle_prompt must not set the Needs input pill; saw \(snapshot)")
+        #expect(lifecycleLine(snapshot, value: "needsInput") == nil,
+                "idle_prompt must not set the needsInput lifecycle; saw \(snapshot)")
     }
 }

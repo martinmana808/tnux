@@ -73,6 +73,10 @@ struct cmuxApp: App {
     }
 
     init() {
+        // Tnux: the sidebar shares the terminal background (an inactive
+        // pane's color) unless the user turned that off in Settings. A
+        // registered default, so every reader of the key agrees.
+        UserDefaults.standard.register(defaults: [SidebarMatchTerminalBackgroundSettings.userDefaultsKey: true])
         // Gather settings package dependencies once. The runtime itself
         // is assigned after the saved language override below, because
         // it owns localized search-index text for the process lifetime.
