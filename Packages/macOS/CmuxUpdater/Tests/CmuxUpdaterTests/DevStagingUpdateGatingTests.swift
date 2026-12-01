@@ -48,6 +48,8 @@ import Testing
         #expect(UpdateController.isDevLikeBundleIdentifier("com.cmuxterm.app.debug.my-tag"))
         #expect(UpdateController.isDevLikeBundleIdentifier("com.cmuxterm.app.staging"))
         #expect(UpdateController.isDevLikeBundleIdentifier("com.cmuxterm.app.staging.my-tag"))
+        // Tnux is a personal fork: the public cmux release would replace it.
+        #expect(UpdateController.isDevLikeBundleIdentifier("com.martinmana.cmuxterm"))
     }
 
     @Test func doesNotClassifyPublicOrNightlyOrNilAsDevLike() {
@@ -56,6 +58,7 @@ import Testing
         // A look-alike that is neither the exact base id nor a dotted suffix must not match.
         #expect(!UpdateController.isDevLikeBundleIdentifier("com.cmuxterm.app.debugger"))
         #expect(!UpdateController.isDevLikeBundleIdentifier("com.cmuxterm.app.stagingx"))
+        #expect(!UpdateController.isDevLikeBundleIdentifier("com.martinmana.cmuxtermx"))
     }
 
     /// A manual "Check for Updates" on a DEV/staging build must not query the public appcast or

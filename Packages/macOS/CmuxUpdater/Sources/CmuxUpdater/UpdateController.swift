@@ -430,7 +430,7 @@ public final class UpdateController {
 
 extension UpdateController {
     /// Whether `bundleIdentifier` is a cmux DEV (`com.cmuxterm.app.debug[.<tag>]`) or staging
-    /// (`com.cmuxterm.app.staging[.<tag>]`) build.
+    /// (`com.cmuxterm.app.staging[.<tag>]`) build, or Tnux (`com.martinmana.cmuxterm`).
     ///
     /// Such builds are produced from local source and are not on the public release train, so
     /// they must never be compared against the public Sparkle appcast (#6292).
@@ -445,5 +445,8 @@ extension UpdateController {
             || bundleIdentifier.hasPrefix("com.cmuxterm.app.debug.")
             || bundleIdentifier == "com.cmuxterm.app.staging"
             || bundleIdentifier.hasPrefix("com.cmuxterm.app.staging.")
+            // Tnux: the appcast only lists public cmux releases, and installing one would
+            // replace this fork. Tnux updates through scripts/hacks/swap-personal-app.py.
+            || bundleIdentifier == "com.martinmana.cmuxterm"
     }
 }
