@@ -69,6 +69,23 @@
   .cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
   .btn { display: inline-block; padding: 10px 16px; border-radius: 8px; text-decoration: none; font-weight: 600; border: 1px solid var(--line); color: var(--ink); background: var(--panel); }
   .btn.primary { background: var(--accent); color: #000; border-color: transparent; }
+  /* The illustration is an app window: always dark, like Tnux itself. */
+  .term { --bg: #0d1117; --bg2: #111827; --panel: #161b22; --line: #26303c; --ink: #e6edf3; --muted: #8b98a8; color: var(--ink); color-scheme: dark; }
+  .app { display: grid; grid-template-columns: 210px minmax(0, 1fr); }
+  .app .pane, .side { min-width: 0; }
+  .side { background: var(--bg2); padding: 8px; display: flex; flex-direction: column; gap: 6px; border-right: 1px solid var(--line); font-family: var(--sans); }
+  .wcard { background: color-mix(in srgb, #000 14%, var(--bg2)); border-radius: 8px; padding: 6px 4px 4px; }
+  .wcard .wt { display: flex; justify-content: space-between; align-items: center; font-weight: 650; font-size: 12.5px; padding: 1px 6px 4px; }
+  .wcard .wt small { color: var(--muted); font-weight: 500; font-size: 11px; }
+  .prow { display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 5px; font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+  .prow .ws { color: var(--muted); font-size: 11px; }
+  .prow .st { width: 12px; text-align: center; font-size: 10px; flex: none; }
+  .prow.focus { background: #0a0d12; color: #e6edf3; }
+  .gauge { margin-left: auto; width: 22px; height: 7px; border-radius: 4px; border: 1.5px solid; flex: none; overflow: hidden; }
+  .gauge i { display: block; height: 100%; }
+  .panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 1fr 1fr; gap: 1px; background: var(--line); }
+  .panes .pane:first-child { grid-row: span 2; }
+  @media (max-width: 640px) { .app { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--line); } .panes { grid-template-rows: auto; } .panes .pane:first-child { grid-row: auto; } .panes .pane:nth-child(3) { display: none; } }
   footer { margin-top: 56px; color: var(--muted); font-size: 13px; font-family: var(--mono); }
   a { color: inherit; }
 </style>
@@ -79,43 +96,58 @@
     <div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
     <div>
       <h1>Tnux</h1>
-      <p>a cmux fork for running a lot of agents at once</p>
+      <p>a bird's-eye view of many agents at once</p>
     </div>
   </header>
 
-  <p class="hero"><b>Tnux</b> is <a href="https://github.com/manaflow-ai/cmux">cmux</a>, the macOS terminal built around Ghostty, with a stack of hacks for one workload: thirty-odd panes across a few workspaces, most of them hosting a Claude Code session, and never losing track of which is which.</p>
-  <p class="sub">It started as "tabcaller": color the tabs so a wall of identical terminals becomes readable. It grew into pane identity, aging, grid layouts, a restart that puts every session back where it was, and menus that answer "what was I doing, and which agent needs me now".</p>
+  <p class="hero"><b>Tnux</b> is for people who work on many projects with many agents at the same time, across different subjects, and need to see it all at once.</p>
+  <p class="sub">Organize the panes, get notifications that mean something, and read the whole situation from the sidebar at a glance. It started as <a href="https://github.com/manaflow-ai/cmux">cmux</a>, the macOS terminal built on Ghostty, and went through many stages on top of it.</p>
 
-  <div class="term" aria-label="Illustration of a Tnux window">
-    <div class="bar">
-      <span class="chip" style="background:#f3b9af">golf — ✳ Scoring PWA <small>now</small></span>
-      <span class="chip" style="background:#b9d6f3; opacity:.8">f925-26 — ✳ RFP audit <small>14m</small></span>
-      <span class="chip" style="background:#c9f3b9; opacity:.55">sandia — ✳ Website redesign <small>3h</small></span>
-    </div>
-    <div class="grid">
-      <div class="pane active"><div class="hd"><span class="chip" style="background:#f3b9af">golf <small>now</small></span></div><div class="ln hot">✔ 102 tests pass with the wording assertions updated.</div><div class="ln">● Verified on the live site with your real plan.</div><div class="ln">❯ █</div></div>
-      <div class="pane"><div class="hd"><span class="chip" style="background:#b9d6f3; opacity:.8">f925-26 <small>14m</small></span></div><div class="ln">✱ Proposal audit against RFP</div><div class="ln">🔔 Needs input</div></div>
-      <div class="pane"><div class="hd"><span class="chip" style="background:#c9f3b9; opacity:.55">sandia <small>3h</small></span></div><div class="ln">✱ Website redesign</div><div class="ln">💤 idle · last focused 15:20</div></div>
+  <div class="term" aria-label="Illustration of a Tnux window: the sidebar with the Active card and workspace cards, and three panes">
+    <div class="app">
+      <div class="side">
+        <div class="wcard">
+          <div class="wt">Active <small>⚡1 🔔1 ●1 ⌛1</small></div>
+          <div class="prow"><span class="st" style="color:#e5c07b">⚡</span>api <span class="ws">Backend</span><span class="gauge" style="color:#f3b9af"><i style="width:100%;background:#f3b9af"></i></span></div>
+          <div class="prow"><span class="st">🔔</span>web <span class="ws">Website</span><span class="gauge" style="color:#b9d6f3"><i style="width:70%;background:#b9d6f3"></i></span></div>
+          <div class="prow"><span class="st" style="color:#61afef">●</span>notes <span class="ws">Research</span><span class="gauge" style="color:#c9f3b9"><i style="width:45%;background:#c9f3b9"></i></span></div>
+          <div class="prow"><span class="st" style="color:#8b98a8">⌛</span>deploy <span class="ws">Backend</span><span class="gauge" style="color:#f3e0b9"><i style="width:90%;background:#f3e0b9"></i></span></div>
+        </div>
+        <div class="wcard">
+          <div class="wt">Backend <small>3 ⌄</small></div>
+          <div class="prow focus">api<span class="gauge" style="color:#f3b9af"><i style="width:100%;background:#f3b9af"></i></span></div>
+          <div class="prow">deploy<span class="gauge" style="color:#f3e0b9"><i style="width:90%;background:#f3e0b9"></i></span></div>
+          <div class="prow">billing<span class="gauge" style="color:#d9b9f3"><i style="width:20%;background:#d9b9f3"></i></span></div>
+        </div>
+        <div class="wcard"><div class="wt">Website <small>2 ›</small></div></div>
+        <div class="wcard"><div class="wt">Research <small>4 ›</small></div></div>
+      </div>
+      <div class="panes">
+        <div class="pane active"><div class="hd"><span class="chip" style="background:#f3b9af">api <small>now</small></span></div><div class="ln hot">⚡ Running the migration tests…</div><div class="ln">✔ 41 of 42 passed so far</div><div class="ln">❯ █</div></div>
+        <div class="pane"><div class="hd"><span class="chip" style="background:#f3e0b9; opacity:.9">deploy <small>1h</small></span></div><div class="ln">⌛ Waiting on its own background build</div></div>
+        <div class="pane"><div class="hd"><span class="chip" style="background:#d9b9f3; opacity:.5">billing <small>5d</small></span></div><div class="ln">● Done. Review the invoice export?</div></div>
+      </div>
     </div>
   </div>
 
   <h2>What it adds</h2>
   <div class="cards">
-    <div class="card"><h3>Pane identity</h3><p>Every pane gets a stable pastel color and a <code>folder — title</code> chip. The focused pane's header strip takes the color with black chrome; its terminal goes a shade darker.</p></div>
-    <div class="card"><h3>Aging</h3><p>Each chip is a gauge. Full means you acted in that pane today (days run 05:00 to 05:00); then it steps down once a day and is empty at thirty. Backfilled from the Claude transcript, so a pane idle since September looks it.</p></div>
-    <div class="card"><h3>Restart that restores</h3><p>Fixed the bug where panes swapped sessions and folders after a relaunch (stale tty attribution). Rolling layout backups every five minutes, with a restore menu.</p></div>
-    <div class="card"><h3>Grid layouts</h3><p>Arrange menu, <code>⌘⌃1…9</code> rows, <code>⌘⌥1…9</code> columns, or <code>cmux arrange-panes --rows 3</code>. Every surface keeps its pane; dividers equalize.</p></div>
-    <div class="card"><h3>Sidebar with panes</h3><p>Workspaces expand to their panes: identity dot, title, status, age gauge. Collapsed by default with an Arc-style peek of the focused pane; needs-input and running panes sit on top. View all, expand all, sort by last prompted.</p></div>
-    <div class="card"><h3>History by actions</h3><p>Cmd+[ and Cmd+] walk panes by your last message or command, never by a stray click. Recent Actions, 30 deep, pane first.</p></div>
-    <div class="card"><h3>Workspace colors</h3><p>Give a workspace a color and it shows as a dot before the name and as the selected highlight.</p></div>
+    <div class="card"><h3>ACTIVE</h3><p>One card at the top of the sidebar, and one temporary grid, with every pane from every workspace that is running, needs input, is unread or works in the background. Type right in it, zoom a tile with <code>⌘⇧↩</code>. Nothing moves: close it and every pane is home.</p></div>
+    <div class="card"><h3>Notifications that mean something</h3><p>Status per pane, not per workspace. Needs input: the agent is blocked on you. Running: a turn is in progress. Unread: it finished while you looked elsewhere, and stays so until you move on. In Background: it waits on its own work, not on you.</p></div>
+    <div class="card"><h3>A sidebar that tells it all</h3><p>Quiet workspace cards with their panes, each with an age gauge; folded cards show status icons before the name. The focused pane's row matches the focused pane. View all panes, or sort them by last prompted.</p></div>
+    <div class="card"><h3>One focus mark</h3><p>The pane you are in, terminal and tab strip, goes darker. The only lines left are the dividers between panes.</p></div>
+    <div class="card"><h3>Pane identity and aging</h3><p>Every pane gets a stable color and a <code>folder — title</code> chip. The chip is a gauge: full means you acted in it today, empty after two weeks. A sent message counts; a new line doesn't.</p></div>
+    <div class="card"><h3>Tnux Colors</h3><p>Pick the pane, divider, focused pane, sidebar, card, title and status colors in Settings. Anything you don't pick follows your terminal theme.</p></div>
+    <div class="card"><h3>History by actions</h3><p><code>⌘[</code> and <code>⌘]</code> walk panes by your last message or command, never by a stray click. Recent Actions, 30 deep.</p></div>
+    <div class="card"><h3>Organize</h3><p>Rows or columns in one keystroke (<code>⌘⌃1…9</code>, <code>⌘⌥1…9</code>), <code>⌘P</code> to find any pane, and a restart that puts every session back where it was.</p></div>
   </div>
 
   <h2>What it's for</h2>
   <ul>
-    <li>Running many long-lived coding agents in parallel without losing the thread of which project each one belongs to.</li>
-    <li>Coming back after a crash or reboot to the exact layout, folders, and resumed sessions you left.</li>
-    <li>Triage: see at a glance which panes are waiting for you, which are working, and which have gone cold.</li>
-    <li>Reshaping a crowded window into rows or columns in one keystroke instead of dragging dividers.</li>
+    <li>Many projects and many agents at the same time, each subject in its own workspace.</li>
+    <li>A bird's-eye view: what is running, what waits for you and what just finished, all at once.</li>
+    <li>Reshaping a crowded window in one keystroke instead of dragging dividers.</li>
+    <li>Coming back after a crash or reboot to the exact layout, folders and sessions you left.</li>
   </ul>
 
   <h2>Get it</h2>
@@ -125,11 +157,11 @@
     <li>Build it yourself: <code>./scripts/setup.sh</code>, then a Release build of the <code>cmux</code> scheme; the product is <code>Tnux.app</code>.</li>
   </ul>
   <div class="cta">
-    <a class="btn primary" href="https://github.com/martinmana808/tnux/releases">Download</a>
+    <a class="btn primary" href="https://github.com/martinmana808/tnux/releases/latest">Download</a>
     <a class="btn" href="https://github.com/martinmana808/tnux">Source</a>
   </div>
 
-  <footer>Tnux is a personal fork by tinus. cmux is by manaflow-ai. Bonsplit changes live on the <code>tab-color</code> branch of martinmana808/bonsplit.</footer>
+  <footer>Tnux is built on cmux by manaflow-ai, which is built on Ghostty.</footer>
 </main>
 </body>
 </html>

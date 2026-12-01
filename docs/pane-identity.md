@@ -38,15 +38,15 @@ an age gauge with one meaning: **full = you touched this pane today.**
 - Days run 05:00 to 05:00, so work at 03:00 still belongs to the previous
   day and the chip drops one step at 05:00, not at midnight.
 - After the first boundary the fill steps down once per day on a log scale:
-  1 day 80%, 6 days 43%, 13 days 23%, 20 days 11%, empty at 30 days.
+  1 day 74%, 3 days 49%, 6 days 28%, 10 days 11%, empty at 14 days.
   Nothing changes inside a day.
 - Text over the fill is black, text past it takes the chip color (black on
   the focused pane's strip), and a stroke keeps the full outline.
 - A pane with no known action draws empty, never full.
 - Hover a chip for "Last action: <date> (<n> days ago)".
 
-The stamps come from three sources, the latest winning: Enter pressed in the
-pane, the Claude `UserPromptSubmit` hook, and the Claude session transcript
+The stamps come from three sources, the latest winning: a plain Enter pressed
+in the pane (Shift, Option, Control or Command + Enter don't count), the Claude `UserPromptSubmit` hook, and the Claude session transcript
 (`~/.claude/projects/<slug>/<session>.jsonl`, last human message, parsed
 from the file tail once a minute; the file's modification time is useless
 because a resume rewrites it). The first launch of this build replaced the

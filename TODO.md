@@ -1,5 +1,9 @@
 # TODO
 
+## Tnux
+- [ ] Show an indicator when a pane is zoomed ("fullscreen", Toggle Pane Zoom / `toggleSplitZoom`). Right now nothing shows that the other panes are hidden, which can be confusing. State lives in `bonsplitController.isSplitZoomed` / `zoomedPaneId`.
+- [x] Add a third sidebar status section, **Unread** ("done, go review"), next to Needs input and Running. It's for a pane I left working that has now finished: it is not running and not waiting for input, but I haven't looked at the result yet. Without it I forget I left something running. The pane enters the section when it goes from running to idle while I'm not looking at it. It leaves when I focus it, or I can mark it read (maybe also a "Mark all read"). The per-pane unread notification state may already cover this (`notificationStore.hasUnreadNotification(forTabId:surfaceId:)` and `sidebarUnread` in `ContentView.swift`), but check that it also fires for a plain finish, not only for agent notifications. The sections are built in `SidebarPanesSnapshot.build` (`Sources/SidebarPanesModel.swift`).
+
 ## Issue 151: Remote SSH (Living Execution)
 - [x] `cmux ssh` creates remote workspace metadata and does not require `--name`
 - [x] Remote daemon bootstrap/upload/start path with `cmuxd-remote serve --stdio`
